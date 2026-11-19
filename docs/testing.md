@@ -37,7 +37,7 @@ so it never loads the 435 MB model or touches an audio device.
 | `test_music_layers.py` | MIDI analysis, deterministic acoustic/electronic renders, voicings, percussion calibration, eight-bar pattern, half-time, heartbeat timing/variation/tail, mixer/gains/filters/noise gate, cache identity. |
 | `test_cli.py` | the CLI exposes exactly `run`, `dev` and `rec`, each with working help; CLI options are wired into the config. |
 | `test_connection.py` | BLE payload decoding, connection factory, Garmin connect/stop lifecycle with a fake Bleak client, manual override, CLI wiring/failure, and a pipeline driven by a Garmin BPM sample. |
-| `test_gui.py` | headless Qt (`QT_QPA_PLATFORM=offscreen`): pipeline live controls, live style-token swapping, eight titled pads left of the spectrum, fullscreen window construction, spectrum painting, a regression check that no leftover painter brush fills the scope with solid colour, and a complete mock session that streams snapshots, accepts slider changes and switches style. |
+| `test_gui.py` | headless Qt (`QT_QPA_PLATFORM=offscreen`): pipeline live controls including heartbeat gain, live style-token swapping, eight titled pads left of the spectrum, fullscreen window construction, spectrum painting, a regression check that no leftover painter brush fills the scope with solid colour, and a complete mock session that streams snapshots, accepts slider changes and switches style. |
 | `test_audio_monitor.py` | the spectrum display's data source: silence, FFT/level extraction from a stereo sine, band energies, mono input and ring-buffer wraparound. |
 
 The suite includes real 1.2 s mock pipeline sessions that assert continuous

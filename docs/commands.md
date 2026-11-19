@@ -84,7 +84,8 @@ dashboard with `src/diastole/ui/`: a fullscreen window laid out as a
 (64 FFT bands) in the centre, and the control deck on the right, with every
 metric from the old dashboard below. The BPM slider (30–220), `AUTO` toggle,
 model-temperature slider, master-gain slider and scenario selector all act on
-the running session. The spectrum is fed by `AudioMonitor`, which taps the final
+the running session, including `BOUM // HEART` (0–200 %) for the heartbeat
+thump level. The spectrum is fed by `AudioMonitor`, which taps the final
 mixed block in the playback thread — the FFT bands and level meters are real
 measurements, not a canned animation.
 
@@ -96,8 +97,8 @@ startup with a single MusicCoCa model load, so switching is immediate and never
 runs inference on the GUI thread. Pads also work with `--no-reference`, where
 the mix flavour still changes the sound. `--style rock` selects the matching pad
 on launch. The controls call `Pipeline.set_manual_bpm()`, `set_temperature()`,
-`set_master_gain()`, `set_scenario()` and `set_style()` directly while the
-session runs. The session starts automatically on launch (the spectrum shows an
+`set_master_gain()`, `set_heartbeat_gain()`, `set_scenario()` and `set_style()`
+directly while the session runs. The session starts automatically on launch (the spectrum shows an
 animated standby sweep until the first audio block arrives), so it never opens
 on a dead-looking display. Shortcuts: `1`–`8` style pads, `Space` start/stop,
 `F` fullscreen, `Q` quit.

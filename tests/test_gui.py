@@ -51,11 +51,16 @@ def test_pipeline_live_controls(tmp_path) -> None:
     )
     pipeline.set_temperature(1.7)
     pipeline.set_master_gain(0.42)
+    pipeline.set_heartbeat_gain(1.8)
     snap = pipeline.snapshot()
     assert snap["temperature"] == pytest.approx(1.7)
     assert snap["master_gain"] == pytest.approx(0.42)
+    assert snap["heartbeat_gain"] == pytest.approx(1.8)
     assert pipeline.layers is not None
     assert pipeline.layers.mixer.gain_master.target == pytest.approx(0.42)
+    assert pipeline.layers.mixer.gain_heart.target == pytest.approx(1.8)
+    pipeline.set_heartbeat_gain(0.0)
+    assert pipeline.config.mix.heartbeat_gain == pytest.approx(0.0)
     with pytest.raises(ValueError, match="Temperature"):
         pipeline.set_temperature(9.0)
 
@@ -152,6 +157,7 @@ def test_window_builds_fullscreen(qt_app: QApplication) -> None:
     assert window.isFullScreen()
     assert window.bpm_slider.minimum() == 30
     assert window.temp_slider.maximum() == 250
+    assert window.heartbeat_slider.maximum() == 200
     assert window.scope is not None
     window.close()
 
@@ -246,12 +252,16 @@ def test_gui_session_streams_snapshots_and_controls(
     window.bpm_slider.setValue(140)
     window.temp_slider.setValue(165)
     window.volume_slider.setValue(37)
+    window.heartbeat_slider.setValue(180)
     _pump(qt_app, 0.05)
     pipeline = window.controller.pipeline
     assert pipeline is not None
     assert pipeline.sensor.manual_bpm == pytest.approx(140.0)
     assert pipeline.config.engine.temperature == pytest.approx(1.65)
     assert pipeline.config.mix.master_gain == pytest.approx(0.37)
+    assert pipeline.config.mix.heartbeat_gain == pytest.approx(1.8)
+    assert pipeline.layers is not None
+    assert pipeline.layers.mixer.gain_heart.target == pytest.approx(1.8)
 
     window.style_buttons["rock"].click()
     _pump(qt_app, 0.05)

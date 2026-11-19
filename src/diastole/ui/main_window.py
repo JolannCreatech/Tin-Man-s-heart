@@ -312,6 +312,16 @@ class MainWindow(QMainWindow):
         )
         self._add_slider(layout, "MASTER GAIN", self.volume_slider, AMBER, "volume")
 
+        self.heartbeat_slider = QSlider(Qt.Horizontal)
+        self.heartbeat_slider.setRange(0, 200)
+        self.heartbeat_slider.setValue(
+            round(self._config.mix.heartbeat_gain * 100)
+        )
+        self.heartbeat_slider.setToolTip("Heartbeat thump level (boum boum boum)")
+        self._add_slider(
+            layout, "BOUM // HEART", self.heartbeat_slider, RED, "heartbeat_gain"
+        )
+
         scenario_row = QHBoxLayout()
         scenario_label = QLabel("SCENARIO")
         scenario_label.setFixedWidth(95)
@@ -486,6 +496,9 @@ class MainWindow(QMainWindow):
         self.volume_slider.valueChanged.connect(
             lambda value: self.controller.set_master_gain(value / 100.0)
         )
+        self.heartbeat_slider.valueChanged.connect(
+            lambda value: self.controller.set_heartbeat_gain(value / 100.0)
+        )
         self.scenario_combo.currentTextChanged.connect(self.controller.set_scenario)
 
         self.start_shortcut = QShortcut(QKeySequence("Space"), self)
@@ -511,6 +524,9 @@ class MainWindow(QMainWindow):
         self._values["bpm_manual"].setText(f"{self.bpm_slider.value()}")
         self._values["temperature"].setText(f"{self.temp_slider.value() / 100:.2f}")
         self._values["volume"].setText(f"{self.volume_slider.value()}%")
+        self._values["heartbeat_gain"].setText(
+            f"{self.heartbeat_slider.value()}%"
+        )
 
     def _on_bpm_slider(self, value: int) -> None:
         if self._updating_sliders:
@@ -584,6 +600,9 @@ class MainWindow(QMainWindow):
         )
         self._values["volume"].setText(
             f"{round(snap.get('master_gain', self.volume_slider.value() / 100) * 100)}%"
+        )
+        self._values["heartbeat_gain"].setText(
+            f"{round(snap.get('heartbeat_gain', self.heartbeat_slider.value() / 100) * 100)}%"
         )
         if self._active_style_key is not None:
             self._values["style"].setText(str(snap.get("style", self._style_label)))

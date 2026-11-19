@@ -99,8 +99,9 @@ animated standby sweep is shown while the model loads). `START SESSION` /
   accompaniment and limiter, so what you see is what you hear.
 - **Control deck** (right): a big BPM readout, a **manual BPM slider**
   (30–220), an `AUTO` checkbox to hand control back to the sensor, a
-  **model-temperature slider**, a master-gain slider and a scenario selector.
-  Moving the BPM slider automatically disables `AUTO`.
+  **model-temperature slider**, a master-gain slider, a **heartbeat slider**
+  (`BOUM // HEART`, 0–200 %) to turn the thump up or down, and a scenario
+  selector. Moving the BPM slider automatically disables `AUTO`.
 - **Vital signs / Music / Engine** (bottom): every value formerly printed in
   the terminal dashboard, plus live inference, buffer, output and style info.
 - Shortcuts: `Space` start/stop, `F` fullscreen toggle, `Q` quit.

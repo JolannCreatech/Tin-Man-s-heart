@@ -627,6 +627,18 @@ class Pipeline:
             self.layers.mix_config = self.config.mix
             self.layers.mixer.gain_master.set(value)
 
+    def set_heartbeat_gain(self, gain: float) -> None:
+        """Set the heartbeat ('boum') level, smoothed and safe from the UI thread."""
+
+        value = min(2.0, max(0.0, float(gain)))
+        self.config = dataclasses.replace(
+            self.config,
+            mix=dataclasses.replace(self.config.mix, heartbeat_gain=value),
+        )
+        if self.layers is not None:
+            self.layers.mix_config = self.config.mix
+            self.layers.mixer.gain_heart.set(value)
+
     def snapshot(self) -> dict:
         snap = self.metrics.snapshot()
         snap.update(
@@ -651,6 +663,7 @@ class Pipeline:
                 "style_prompt": self.config.reference.text_style,
                 "temperature": self.config.engine.temperature,
                 "master_gain": self.config.mix.master_gain,
+                "heartbeat_gain": self.config.mix.heartbeat_gain,
                 "manual_bpm": getattr(self.sensor, "manual_bpm", None),
                 "heartbeat_beat": (
                     round(self.layers.heartbeat.beat, 2)

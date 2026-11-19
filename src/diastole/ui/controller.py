@@ -165,3 +165,8 @@ class SessionController(QObject):
     def set_master_gain(self, gain: float) -> None:
         if self._pipeline is not None:
             self._pipeline.set_master_gain(float(gain))
+
+    @pyqtSlot(float)
+    def set_heartbeat_gain(self, gain: float) -> None:
+        if self._pipeline is not None:
+            self._pipeline.set_heartbeat_gain(float(gain))
