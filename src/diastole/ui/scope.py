@@ -81,6 +81,9 @@ class ScopeWidget(QWidget):
         background.setColorAt(0.0, QColor("#080D18"))
         background.setColorAt(1.0, QColor("#0E1B2E"))
         painter.fillRect(rect, background)
+        # Never leave a brush behind: drawRect/drawEllipse would otherwise fill
+        # huge areas with whatever colour the last helper happened to set.
+        painter.setBrush(Qt.NoBrush)
 
         area = QRectF(rect.left() + 4, rect.top() + 4, rect.width() - 8, rect.height() - 30)
         self._draw_grid(painter, area)
@@ -90,6 +93,7 @@ class ScopeWidget(QWidget):
             self._draw_standby(painter, area)
             self._draw_hud(painter, area)
             self._draw_legend(painter, rect)
+            painter.setBrush(Qt.NoBrush)
             painter.setPen(QPen(QColor("#2E5F86"), 1))
             painter.drawRect(rect)
             return
@@ -115,6 +119,7 @@ class ScopeWidget(QWidget):
 
         self._draw_hud(painter, area)
         self._draw_legend(painter, rect)
+        painter.setBrush(Qt.NoBrush)
         painter.setPen(QPen(QColor("#2E5F86"), 1))
         painter.drawRect(rect)
 
@@ -203,6 +208,7 @@ class ScopeWidget(QWidget):
             painter.setPen(Qt.NoPen)
             painter.setBrush(QBrush(_with_alpha(color, 55)))
             painter.drawPolygon(polygon)
+            painter.setBrush(Qt.NoBrush)
 
         painter.setPen(QPen(_with_alpha(color, 70), 12, Qt.SolidLine, Qt.RoundCap))
         painter.drawPath(path)
@@ -301,3 +307,4 @@ class ScopeWidget(QWidget):
             painter.setPen(QColor("#8FB2D0"))
             painter.drawText(int(x + 8), int(y), label)
             x += 92.0
+        painter.setBrush(Qt.NoBrush)

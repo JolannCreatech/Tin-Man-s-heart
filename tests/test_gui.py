@@ -92,6 +92,35 @@ def test_scope_accepts_empty_and_real_frames(qt_app: QApplication) -> None:
         assert scope._mode == mode
 
 
+def test_scope_does_not_paint_a_solid_brush_over_traces(qt_app: QApplication) -> None:
+    """The legend dots must not leave a brush that fills the whole widget."""
+
+    scope = ScopeWidget()
+    scope.resize(900, 300)
+    scope.show()
+    scope.push(
+        {
+            "audio_viz": {
+                "wave_left": [0.2] * 256,
+                "wave_right": [-0.1] * 256,
+                "spectrum": [0.5] * 64,
+                "xy": [[0.2, -0.1]] * 256,
+                "rms": 0.12,
+                "peak": 0.4,
+            }
+        }
+    )
+    _pump(qt_app, 0.05)
+    image = scope.grab().toImage()
+    solid_violet = sum(
+        1
+        for y in range(0, image.height(), 3)
+        for x in range(0, image.width(), 3)
+        if image.pixelColor(x, y).getRgb()[:3] == (140, 124, 255)
+    )
+    assert solid_violet < 20, "a leftover legend brush is filling the scope"
+
+
 def test_run_gui_enters_qt_event_loop(
     qt_app: QApplication, monkeypatch: pytest.MonkeyPatch
 ) -> None:
