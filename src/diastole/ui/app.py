@@ -70,7 +70,11 @@ def run_gui(
     style: str | None = None,
     auto_start: bool = True,
 ) -> int:
-    """Open the Qt console and run one session. Returns the Qt exit code."""
+    """Open the Qt console and run one session. Returns the Qt exit code.
+
+    ``connection`` is accepted for CLI compatibility; the console deliberately
+    no longer displays connection-status chatter.
+    """
 
     app = QApplication.instance()
     if app is None:
@@ -83,13 +87,11 @@ def run_gui(
         sensor=sensor,
         mock=mock,
         use_reference=use_reference,
-        connection=connection,
         style=style,
     )
     window.showFullScreen()
-    # The terminal dashboard used to start on launch. Keep that behaviour: a
-    # blank scope on open reads as "broken", so kick off the session once the
-    # window has had a chance to paint. The user can still Stop / restart.
+    # Keep the session alive on launch so the spectrum is not blank. The single
+    # PLAY/PAUSE button (or Space) freezes and resumes that same session.
     if auto_start:
         QTimer.singleShot(250, window.controller.start)
     return int(app.exec_())

@@ -56,6 +56,10 @@ class SessionController(QObject):
         return self._thread is not None and self._thread.is_alive()
 
     @property
+    def paused(self) -> bool:
+        return self._pipeline is not None and self._pipeline.paused
+
+    @property
     def messages(self) -> tuple[str, ...]:
         return tuple(self._messages)
 
@@ -89,6 +93,17 @@ class SessionController(QObject):
         )
         self._thread.start()
         self._timer.start()
+
+    @pyqtSlot()
+    def toggle_play_pause(self) -> None:
+        """One transport control: start, then pause/resume the same session."""
+
+        if not self.running:
+            self.start()
+            return
+        pipeline = self._pipeline
+        if pipeline is not None:
+            pipeline.toggle_pause()
 
     def _run(self) -> None:
         assert self._pipeline is not None

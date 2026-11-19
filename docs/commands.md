@@ -102,8 +102,11 @@ The controls call `Pipeline.set_manual_bpm()`, `set_temperature()`,
 `set_master_gain()`, `set_heartbeat_gain()`, `set_scenario()` and `set_style()`
 directly while the session runs. The session starts automatically on launch
 (the spectrum shows an animated standby sweep until the first audio block
-arrives), so it never opens on a dead-looking display. Shortcuts: `1`–`8` style
-pads, `Space` start/stop, `F` fullscreen, `Q` quit.
+arrives), so it never opens on a dead-looking display. The only transport
+control is the `PLAY / PAUSE` button (or `Space`): pause suspends generation,
+playback and recording without restarting the session, and play resumes at the
+same point. Shortcuts: `1`–`8` style pads, `Space` play/pause, `F` fullscreen,
+`Q` quit.
 
 Qt snapshots are delivered with PyQt signals from a worker thread; the GUI
 thread never runs inference. Closing the window stops the pipeline cleanly and

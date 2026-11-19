@@ -169,6 +169,7 @@ class AudioPlayer:
         self._stream = None
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
+        self._pause_event = threading.Event()
         self._was_underrun = False
         self._last_block_time = 0.0
         self._flushed_blocks = 0
@@ -190,6 +191,39 @@ class AudioPlayer:
         self.frames_played += samples.shape[0]
         self._last_block_time = time.monotonic()
 
+    @property
+    def paused(self) -> bool:
+        return self._pause_event.is_set()
+
+    def set_paused(self, paused: bool) -> None:
+        """Suspend/resume playback without closing the device or the recorder.
+
+        The ring buffer, the recorder, the monitor and ``frames_played`` are left
+        untouched: on resume the consumer picks up exactly where it stopped.
+        """
+
+        if paused:
+            self._pause_event.set()
+            self._was_underrun = False
+        else:
+            self._pause_event.clear()
+
+    def _write_silence_block(self) -> None:
+        """Keep an open device fed with silence while the session is paused.
+
+        Nothing is read from the ring, recorded, analysed or counted, so the WAV
+        and the spectrum freeze exactly where they were.
+        """
+
+        if self._stream is None:
+            return
+        silent = np.zeros(
+            (self.config.block_frames, self.config.channels), dtype=np.float32
+        )
+        try:
+            self._stream.write(silent)
+        except Exception as exc:  # pragma: no cover - device dependent
+            self.error = f"playback error: {exc}"
 
     def start(self) -> None:
         self._stop_event.clear()
@@ -231,6 +265,10 @@ class AudioPlayer:
         block = self.config.block_frames
         block_seconds = block / self.config.sample_rate
         while not self._stop_event.is_set():
+            if self._pause_event.is_set():
+                self._write_silence_block()
+                self._stop_event.wait(block_seconds)
+                continue
             t0 = time.monotonic()
             samples, underrun = self.ring.read(block)
             self.blocks_played += 1
@@ -263,6 +301,7 @@ class AudioPlayer:
                     self._stop_event.wait(sleep_for)
 
     def stop(self) -> None:
+        self._pause_event.clear()
         self._stop_event.set()
         thread = self._thread
         if thread is not None and thread.is_alive():
@@ -306,6 +345,7 @@ class AudioPlayer:
         return {
             "mode": self.mode,
             "active": self.active,
+            "paused": self.paused,
             "was_audible": self.was_audible,
             "audible": self.is_audible,
             "frames_played": self.frames_played,

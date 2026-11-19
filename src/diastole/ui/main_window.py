@@ -106,6 +106,14 @@ def _bar_row(label: str, accent: str) -> tuple[QWidget, QProgressBar, QLabel]:
     return row, bar, value
 
 
+def _transport_style(accent: str) -> str:
+    return (
+        f"QPushButton#play_pause {{ background: {accent}; color: #07101C; "
+        "font-weight: bold; font-size: 14px; letter-spacing: 2px; "
+        "border: none; border-radius: 6px; padding: 11px 12px; }"
+    )
+
+
 class MainWindow(QMainWindow):
     """One window, one session, every dashboard metric visible at a glance."""
 
@@ -116,7 +124,6 @@ class MainWindow(QMainWindow):
         sensor: HeartRateSensor | None = None,
         mock: bool = False,
         use_reference: bool = True,
-        connection: str = "simulated",
         style: str | None = None,
     ) -> None:
         super().__init__()
@@ -126,7 +133,6 @@ class MainWindow(QMainWindow):
         self._bars: dict[str, QProgressBar] = {}
         self._bar_values: dict[str, QLabel] = {}
         self._updating_sliders = False
-        self._connection = connection
         initial_style = style_for_prompt(style)
         self._active_style_key = initial_style.key if initial_style else None
         self._style_label = (
@@ -246,14 +252,6 @@ class MainWindow(QMainWindow):
         )
         subtitle = QLabel("HEART-CONDITIONED MUSIC  //  MAGENTA REALTIME 2")
         subtitle.setStyleSheet(f"color: {MUTED}; font-size: 11px; letter-spacing: 2px;")
-        self.status_label = QLabel("READY")
-        self.status_label.setObjectName("status")
-        self.status_label.setAlignment(Qt.AlignCenter)
-        self.status_label.setMinimumWidth(210)
-        self.status_label.setStyleSheet(
-            f"QFrame#status, QLabel#status {{ color: {LIME}; border: 1px solid {LIME}88; "
-            "border-radius: 14px; padding: 5px 12px; font-size: 12px; font-weight: bold; }"
-        )
         self.clock_label = QLabel("00:00")
         self.clock_label.setStyleSheet(f"color: {MUTED}; font-size: 12px;")
 
@@ -265,7 +263,6 @@ class MainWindow(QMainWindow):
         header.addWidget(title)
         header.addWidget(subtitle)
         header.addStretch(1)
-        header.addWidget(self.status_label)
         header.addWidget(self.clock_label)
         header.addWidget(fullscreen)
         header.addWidget(quit_button)
@@ -334,16 +331,11 @@ class MainWindow(QMainWindow):
         layout.addLayout(scenario_row)
 
         buttons = QHBoxLayout()
-        self.start_button = QPushButton("START SESSION")
-        self.start_button.setObjectName("start")
-        self.start_button.setStyleSheet(
-            f"QPushButton#start {{ background: {LIME}; color: #07101C; font-weight: bold; "
-            "border: none; border-radius: 6px; padding: 9px 12px; }"
-        )
-        self.stop_button = QPushButton("STOP")
-        self.stop_button.setEnabled(False)
-        buttons.addWidget(self.start_button, 2)
-        buttons.addWidget(self.stop_button, 1)
+        self.play_pause_button = QPushButton("PLAY")
+        self.play_pause_button.setObjectName("play_pause")
+        self.play_pause_button.setStyleSheet(_transport_style(AMBER))
+        self.play_pause_button.setToolTip("Play / pause the live session (Space)")
+        buttons.addWidget(self.play_pause_button)
         layout.addLayout(buttons)
         return panel
 
@@ -396,7 +388,6 @@ class MainWindow(QMainWindow):
             (
                 ("trend", "TREND", "bpm/s"),
                 ("sensor", "SENSOR", ""),
-                ("connection", "CONNECTION", ""),
                 ("heartbeat", "HEARTBEAT PHASE", ""),
             ),
         )
@@ -486,8 +477,7 @@ class MainWindow(QMainWindow):
         self.controller.snapshotReady.connect(self._on_snapshot)
         self.controller.sessionFinished.connect(self._on_finished)
         self.controller.sessionFailed.connect(self._on_failed)
-        self.start_button.clicked.connect(self.controller.start)
-        self.stop_button.clicked.connect(self.controller.stop)
+        self.play_pause_button.clicked.connect(self._on_play_pause)
         self.bpm_slider.valueChanged.connect(self._on_bpm_slider)
         self.auto_bpm.toggled.connect(self._on_auto_toggled)
         self.temp_slider.valueChanged.connect(
@@ -501,8 +491,8 @@ class MainWindow(QMainWindow):
         )
         self.scenario_combo.currentTextChanged.connect(self.controller.set_scenario)
 
-        self.start_shortcut = QShortcut(QKeySequence("Space"), self)
-        self.start_shortcut.activated.connect(self._toggle_session)
+        self.play_pause_shortcut = QShortcut(QKeySequence("Space"), self)
+        self.play_pause_shortcut.activated.connect(self._on_play_pause)
         self.fullscreen_shortcut = QShortcut(QKeySequence("F"), self)
         self.fullscreen_shortcut.activated.connect(self._toggle_fullscreen)
         self.quit_shortcut = QShortcut(QKeySequence("Q"), self)
@@ -518,7 +508,6 @@ class MainWindow(QMainWindow):
         self._refresh_static()
 
     def _refresh_static(self) -> None:
-        self._values["connection"].setText(self._connection.upper())
         self._values["style"].setText(self._style_label)
         self._values["output"].setText(str(self._config.output_dir))
         self._values["bpm_manual"].setText(f"{self.bpm_slider.value()}")
@@ -547,11 +536,21 @@ class MainWindow(QMainWindow):
             self.controller.set_bpm(float(self.bpm_slider.value()))
 
     @pyqtSlot()
-    def _toggle_session(self) -> None:
-        if self.controller.running:
-            self.controller.stop()
-        else:
-            self.controller.start()
+    def _on_play_pause(self) -> None:
+        self.controller.toggle_play_pause()
+        self._sync_transport()
+
+    def _sync_transport(self) -> None:
+        """Show the action, not the plumbing: PLAY when stopped/paused, else PAUSE."""
+
+        playing = self.controller.running and not self.controller.paused
+        text = "PAUSE" if playing else "PLAY"
+        if self.play_pause_button.text() == text:
+            return
+        self.play_pause_button.setText(text)
+        self.play_pause_button.setStyleSheet(
+            _transport_style(LIME if playing else AMBER)
+        )
 
     def _toggle_fullscreen(self) -> None:
         if self.isFullScreen():
@@ -619,8 +618,7 @@ class MainWindow(QMainWindow):
 
         elapsed = float(snap.get("elapsed", 0.0))
         self.clock_label.setText(f"{int(elapsed // 60):02d}:{int(elapsed % 60):02d}")
-        status = str(snap.get("sensor_status", "?")).upper()
-        self.status_label.setText(f"{status}  //  {snap.get('audio_mode', '?').upper()}")
+        self._sync_transport()
         error = snap.get("reference_error")
         self.error_label.setText(str(error) if error else "")
         self.log_label.setText("\n".join(self.controller.messages[-3:]))
@@ -640,9 +638,7 @@ class MainWindow(QMainWindow):
     @pyqtSlot(dict)
     def _on_finished(self, report: dict) -> None:
         self.controller.stop_polling()
-        self.status_label.setText("SESSION COMPLETE")
-        self.start_button.setEnabled(True)
-        self.stop_button.setEnabled(False)
+        self._sync_transport()
         self.log_label.setText(
             f"Wrote {report.get('session', {}).get('name', 'session')} "
             f"— {report.get('session', {}).get('frames', 0)} frames"
@@ -651,10 +647,8 @@ class MainWindow(QMainWindow):
     @pyqtSlot(str)
     def _on_failed(self, message: str) -> None:
         self.controller.stop_polling()
-        self.status_label.setText("SESSION ERROR")
+        self._sync_transport()
         self.error_label.setText(message)
-        self.start_button.setEnabled(True)
-        self.stop_button.setEnabled(False)
 
     def closeEvent(self, event: object) -> None:
         self.controller.shutdown()

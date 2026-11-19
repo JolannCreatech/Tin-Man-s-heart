@@ -41,6 +41,15 @@ def _pump(app: QApplication, seconds: float) -> None:
         time.sleep(0.01)
 
 
+def _wait_for(predicate, timeout: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return False
+
+
 def test_pipeline_live_controls(tmp_path) -> None:
     pipeline = Pipeline(
         _config(),
@@ -63,6 +72,51 @@ def test_pipeline_live_controls(tmp_path) -> None:
     assert pipeline.config.mix.heartbeat_gain == pytest.approx(0.0)
     with pytest.raises(ValueError, match="Temperature"):
         pipeline.set_temperature(9.0)
+
+
+def test_pipeline_pause_resume_keeps_session_state(tmp_path) -> None:
+    """PAUSE must suspend the same session, not restart or reset it."""
+
+    config = dataclasses.replace(_config(duration=None), output_dir=tmp_path)
+    pipeline = Pipeline(
+        config,
+        mock=True,
+        use_reference=False,
+        sensor=StaticSensor(70),
+        output_dir=tmp_path,
+    )
+    pipeline.start()
+    try:
+        assert _wait_for(lambda: pipeline.snapshot()["frames"] > 2)
+        pipeline.set_paused(True)
+        time.sleep(0.08)  # let any in-flight playback block settle
+        frozen = pipeline.snapshot()
+        frozen_frames_played = pipeline.player.frames_played
+        frozen_ring = pipeline.ring.available
+        assert pipeline.paused is True
+        assert frozen["paused"] is True
+
+        time.sleep(0.25)
+        during = pipeline.snapshot()
+        assert during["frames"] == frozen["frames"]
+        assert during["notes_total"] == frozen["notes_total"]
+        assert during["latest"]["t"] == frozen["latest"]["t"]
+        assert pipeline.player.frames_played == frozen_frames_played
+        assert pipeline.ring.available == frozen_ring
+
+        pipeline.set_paused(False)
+        assert pipeline.paused is False
+        assert _wait_for(lambda: pipeline.snapshot()["frames"] > frozen["frames"])
+        assert _wait_for(
+            lambda: pipeline.player.frames_played > frozen_frames_played
+        )
+    finally:
+        pipeline.stop()
+
+    report = pipeline.load_report()
+    assert report["session"]["frames"] > 2
+    assert pipeline.paths.wav.exists()
+    assert pipeline.paused is False
 
 
 def test_pipeline_live_style_switch(tmp_path) -> None:
@@ -163,6 +217,34 @@ def test_window_builds_fullscreen(qt_app: QApplication) -> None:
     assert window.temp_slider.maximum() == 250
     assert window.heartbeat_slider.maximum() == 200
     assert window.scope is not None
+    assert window.play_pause_button.text() == "PLAY"
+    assert not hasattr(window, "start_button")
+    assert not hasattr(window, "stop_button")
+    assert not hasattr(window, "status_label")
+    assert "connection" not in window._values
+    window.close()
+
+
+def test_gui_uses_one_play_pause_control(
+    qt_app: QApplication, tmp_path
+) -> None:
+    config = dataclasses.replace(_config(duration=None), output_dir=tmp_path)
+    window = MainWindow(config, sensor=StaticSensor(70), mock=True, use_reference=False)
+
+    window.play_pause_button.click()
+    _pump(qt_app, 0.15)
+    assert window.controller.running is True
+    assert window.play_pause_button.text() == "PAUSE"
+
+    window.play_pause_button.click()
+    _pump(qt_app, 0.1)
+    assert window.controller.paused is True
+    assert window.play_pause_button.text() == "PLAY"
+
+    window.play_pause_button.click()
+    _pump(qt_app, 0.1)
+    assert window.controller.paused is False
+    assert window.play_pause_button.text() == "PAUSE"
     window.close()
 
 
@@ -247,8 +329,8 @@ def test_gui_session_streams_snapshots_and_controls(
 
     assert reports, "the GUI session should finish and emit its report"
     assert window.bpm_big.text().strip() != "--.-"
-    assert window._values["sensor"].text() == "CONNECTED"
     assert window.controller.running is False
+    assert window.play_pause_button.text() == "PLAY"
     assert len(window.scope._viz.get("spectrum", [])) == 64
 
     # Live controls keep working after the run: they act on the same pipeline.

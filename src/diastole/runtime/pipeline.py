@@ -248,6 +248,7 @@ class Pipeline:
         self.metrics = Metrics()
 
         self._stop_event = threading.Event()
+        self._pause_event = threading.Event()
         self._gen_thread: threading.Thread | None = None
         self._audio_time = 0.0
         self._frames = 0
@@ -433,6 +434,8 @@ class Pipeline:
             return [-1] * cfg.STYLE_TOKEN_COUNT
 
     def _generate_one(self, pre_roll: bool = False) -> bool:
+        if self._pause_event.is_set():
+            return False
         if self.ring.free < SAMPLES_PER_FRAME:
             return False
         wall_now = time.monotonic()
@@ -526,6 +529,10 @@ class Pipeline:
         target_fill = self.config.audio.target_fill_fraction
         try:
             while not self._stop_event.is_set():
+                if self._pause_event.is_set():
+                    # Wake immediately on stop, otherwise poll for resume.
+                    self._stop_event.wait(0.02)
+                    continue
                 if self.config.duration is not None and self._audio_time >= self.config.duration:
                     break
                 if self.ring.fill_fraction >= target_fill:
@@ -540,6 +547,29 @@ class Pipeline:
             self._stop_event.set()
 
     # -- control ----------------------------------------------------------
+    @property
+    def paused(self) -> bool:
+        return self._pause_event.is_set()
+
+    def set_paused(self, paused: bool) -> None:
+        """Suspend/resume the session without restarting it.
+
+        Generation stops advancing (engine state, timeline, audio time and
+        metrics freeze) and playback stops consuming the ring or writing to the
+        recorder.  The stream, recorder and sensor stay alive, so resuming picks
+        up at the exact same point instead of rebuilding the pipeline.
+        """
+
+        value = bool(paused)
+        if value:
+            self._pause_event.set()
+        else:
+            self._pause_event.clear()
+        self.player.set_paused(value)
+
+    def toggle_pause(self) -> None:
+        self.set_paused(not self.paused)
+
     def set_manual_bpm(self, bpm: float | None) -> None:
         self.sensor.set_manual_bpm(bpm)
 
@@ -632,6 +662,7 @@ class Pipeline:
             {
                 "audio_mode": self.player.mode,
                 "audible": self.player.is_audible,
+                "paused": self.paused,
                 "audio_viz": self.player.monitor.snapshot(),
                 "underruns": self.player.underruns,
                 "buffer_seconds": round(self.ring.available / SAMPLE_RATE, 3),
@@ -674,7 +705,9 @@ class Pipeline:
             return
 
         try:
+            # A paused session must still shut down cleanly.
             self._stop_event.set()
+            self.set_paused(False)
             thread = self._gen_thread
             if thread is not None and thread.is_alive():
                 thread.join(timeout=5.0)

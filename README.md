@@ -85,8 +85,11 @@ listed in `docs/commands.md`.
 
 The console opens fullscreen and is the normal way to drive `run`. The session
 **starts automatically** on launch, so the visualizer is live immediately (an
-animated standby sweep is shown while the model loads). `START SESSION` /
-`Space` restarts it after a stop.
+animated standby sweep is shown while the model loads). There is one transport
+control: `PLAY / PAUSE` in the control deck (or `Space`). It reads `PAUSE` while
+music is playing; clicking it freezes generation, playback and recording in
+place, and clicking again resumes at the exact same point. The session, model
+state and WAV are never restarted.
 
 - **Performance pad** (left): eight large, titled pads — Techno, Acoustic,
   Rock, RnB, Pop, Hip hop, Jazz and Metal. Click one (or press `1`–`8`) to change
@@ -106,7 +109,7 @@ animated standby sweep is shown while the model loads). `START SESSION` /
   selector. Moving the BPM slider automatically disables `AUTO`.
 - **Vital signs / Music / Engine** (bottom): every value formerly printed in
   the terminal dashboard, plus live inference, buffer, output and style info.
-- Shortcuts: `Space` start/stop, `F` fullscreen toggle, `Q` quit.
+- Shortcuts: `Space` play/pause, `F` fullscreen toggle, `Q` quit.
 
 The sliders act on the running pipeline, so changes are heard in the next
 frames. Start with `uv run diastole run --mock --no-audio` to explore the UI
