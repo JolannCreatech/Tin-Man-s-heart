@@ -27,9 +27,6 @@ def test_each_pad_has_a_distinct_musiccoca_prompt() -> None:
     assert ReferenceConfig().text_style not in prompts
     for preset in STYLE_PRESETS:
         assert preset.prompt.strip()
-        assert 0.0 <= preset.percussion_gain
-        assert 0.0 <= preset.accompaniment_gain
-        assert 0.0 <= preset.mrt2_gain
 
 
 def test_style_for_prompt_accepts_keys_labels_and_exact_prompts() -> None:

@@ -550,9 +550,9 @@ class Pipeline:
     def set_style(self, key: str) -> None:
         """Switch the live style pad (safe to call from the GUI thread).
 
-        The text prompt feeds MusicCoCa on the next frame; the mix flavour also
-        changes the deterministic layers, so the switch is audible even when
-        the reference model is disabled.
+        Only the MusicCoCa prompt feeding MRT2 changes.  The heartbeat is driven
+        solely by the BPM/heart-rate mapping and every mixer gain is left alone,
+        so the pad cannot alter the boum-boums or the layer balance.
         """
 
         name = str(key).strip().lower()
@@ -571,12 +571,6 @@ class Pipeline:
                 reference=dataclasses.replace(
                     self.config.reference, text_style=preset.prompt
                 ),
-                mix=dataclasses.replace(
-                    self.config.mix,
-                    percussion_gain=preset.percussion_gain,
-                    accompaniment_gain=preset.accompaniment_gain,
-                    mrt2_gain=preset.mrt2_gain,
-                ),
             )
 
         text_conditioning = (
@@ -593,13 +587,6 @@ class Pipeline:
             # No text conditioning, or the session has not prepared tokens yet:
             # the prompt is stored and picked up on the next prepare() instead.
             self.reference.set_text_style(preset.prompt)
-
-        layers = self.layers
-        if layers is not None:
-            layers.mix_config = self.config.mix
-            layers.mixer.gain_percussion.set(preset.percussion_gain)
-            layers.mixer.gain_accomp.set(preset.accompaniment_gain)
-            layers.mixer.gain_mrt2.set(preset.mrt2_gain)
 
     def set_temperature(self, temperature: float) -> None:
         """Change the MRT2 sampling temperature for subsequent frames."""

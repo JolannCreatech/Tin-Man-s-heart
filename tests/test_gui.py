@@ -73,17 +73,21 @@ def test_pipeline_live_style_switch(tmp_path) -> None:
         sensor=StaticSensor(70),
         output_dir=tmp_path,
     )
+    pipeline.set_heartbeat_gain(1.6)
+    pipeline.set_master_gain(0.55)
+    before_mix = pipeline.config.mix
     preset = STYLE_BY_KEY["metal"]
     pipeline.set_style("metal")
     snap = pipeline.snapshot()
     assert snap["style"] == "Metal"
     assert snap["style_prompt"] == preset.prompt
     assert pipeline.config.reference.text_style == preset.prompt
-    assert pipeline.config.mix.percussion_gain == pytest.approx(preset.percussion_gain)
+    # A style pad must not touch the heartbeat or any mixer gain.
+    assert pipeline.config.mix == before_mix
+    assert snap["heartbeat_gain"] == pytest.approx(1.6)
+    assert snap["master_gain"] == pytest.approx(0.55)
     assert pipeline.layers is not None
-    assert pipeline.layers.mixer.gain_percussion.target == pytest.approx(
-        preset.percussion_gain
-    )
+    assert pipeline.layers.mixer.gain_heart.target == pytest.approx(1.6)
     with pytest.raises(ValueError, match="Unknown style"):
         pipeline.set_style("disco")
 
@@ -267,4 +271,7 @@ def test_gui_session_streams_snapshots_and_controls(
     _pump(qt_app, 0.05)
     assert pipeline.config.reference.text_style == STYLE_BY_KEY["rock"].prompt
     assert window._values["style"].text() == "Rock"
+    # The heartbeat stays where the user put it and follows BPM, not the style.
+    assert pipeline.config.mix.heartbeat_gain == pytest.approx(1.8)
+    assert pipeline.config.mix.master_gain == pytest.approx(0.37)
     window.close()

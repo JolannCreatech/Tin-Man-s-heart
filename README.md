@@ -90,10 +90,12 @@ animated standby sweep is shown while the model loads). `START SESSION` /
 
 - **Performance pad** (left): eight large, titled pads — Techno, Acoustic,
   Rock, RnB, Pop, Hip hop, Jazz and Metal. Click one (or press `1`–`8`) to change
-  the style actually being played: the pad swaps the MusicCoCa style prompt used
-  for the next generated frames and applies a matching mix flavour, so the
-  change is audible even with `--no-reference`. The selected pad lights up and
-  the `STYLE` readout follows it.
+  the style of the music **MRT2 generates**: the pad only swaps the MusicCoCa
+  style prompt fed to MRT2 on the next frames. It never touches the heartbeat,
+  the BPM mapping or any gain — the boum-boums follow the heart rate alone and
+  their level is set by the `BOUM // HEART` slider. With `--no-reference` or
+  `--mock` there is no text conditioning, so pads only update the readout.
+  The selected pad lights up and the `STYLE` readout follows it.
 - **Spectrum** (centre): a narrower 64-band real-time FFT analyser with a CRT
   grid and gradient bars. It reads the final mixed block after the heartbeat,
   accompaniment and limiter, so what you see is what you hear.

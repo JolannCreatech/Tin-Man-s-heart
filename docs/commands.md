@@ -91,17 +91,19 @@ measurements, not a canned animation.
 
 The eight pads are `Techno`, `Acoustic`, `Rock`, `RnB`, `Pop`, `Hip hop`, `Jazz`
 and `Metal`. Clicking one (or pressing `1`–`8`) calls `Pipeline.set_style()`,
-which swaps the MusicCoCa text prompt used to condition the next frames and
-applies a matching layer-gain flavour. All eight token caches are prepared at
-startup with a single MusicCoCa model load, so switching is immediate and never
-runs inference on the GUI thread. Pads also work with `--no-reference`, where
-the mix flavour still changes the sound. `--style rock` selects the matching pad
-on launch. The controls call `Pipeline.set_manual_bpm()`, `set_temperature()`,
+which only swaps the MusicCoCa text prompt fed to MRT2 on the next frames. It
+does not touch the heartbeat, the BPM mapping or any mixer gain: the boum-boums
+come from the heart rate alone and their level is controlled by
+`BOUM // HEART`. All eight token caches are prepared at startup with a single
+MusicCoCa model load, so switching is immediate and never runs inference on the
+GUI thread. With `--no-reference` or `--mock` there is no text conditioning, so
+pads only update the readout. `--style rock` selects the matching pad on launch.
+The controls call `Pipeline.set_manual_bpm()`, `set_temperature()`,
 `set_master_gain()`, `set_heartbeat_gain()`, `set_scenario()` and `set_style()`
-directly while the session runs. The session starts automatically on launch (the spectrum shows an
-animated standby sweep until the first audio block arrives), so it never opens
-on a dead-looking display. Shortcuts: `1`–`8` style pads, `Space` start/stop,
-`F` fullscreen, `Q` quit.
+directly while the session runs. The session starts automatically on launch
+(the spectrum shows an animated standby sweep until the first audio block
+arrives), so it never opens on a dead-looking display. Shortcuts: `1`–`8` style
+pads, `Space` start/stop, `F` fullscreen, `Q` quit.
 
 Qt snapshots are delivered with PyQt signals from a worker thread; the GUI
 thread never runs inference. Closing the window stops the pipeline cleanly and
