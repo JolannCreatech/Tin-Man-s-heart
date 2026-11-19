@@ -23,8 +23,14 @@ from diastole.config import (
     ReferenceConfig,
     RuntimeConfig,
 )
+from diastole.connection import (
+    CONNECTIONS,
+    GarminHeartRateSensor,
+    create_connection,
+)
 from diastole.interface.dashboard import LiveDashboard
 from diastole.runtime.pipeline import Pipeline
+from diastole.sensors.base import HeartRateSensor
 from diastole.sensors.simulated import SCENARIOS
 
 console = Console()
@@ -218,15 +224,22 @@ def _execute(
     interactive: bool,
     initial_bpm: float | None,
     summary: bool = True,
+    sensor: HeartRateSensor | None = None,
 ) -> dict:
     dash = LiveDashboard(console, enabled=dashboard)
-    pipeline = Pipeline(
-        config,
-        session_name=session_name,
-        mock=mock,
-        use_reference=use_reference,
-        progress=lambda msg: console.print(f"[grey62]{msg}[/grey62]"),
-    )
+    try:
+        pipeline = Pipeline(
+            config,
+            session_name=session_name,
+            mock=mock,
+            use_reference=use_reference,
+            sensor=sensor,
+            progress=lambda msg: console.print(f"[grey62]{msg}[/grey62]"),
+        )
+    except Exception:
+        if sensor is not None:
+            sensor.stop()
+        raise
     if initial_bpm is not None:
         pipeline.set_manual_bpm(initial_bpm)
 
@@ -267,6 +280,18 @@ def main() -> None:
 @main.command()
 @click.option("--model", default="mrt2_small", show_default=True)
 @click.option("--scenario", type=click.Choice(SCENARIOS), default="rest", show_default=True)
+@click.option(
+    "--connection",
+    type=click.Choice(CONNECTIONS),
+    default="simulated",
+    show_default=True,
+    help="Heart-rate input: simulated (default) or garmin (BLE chest strap).",
+)
+@click.option(
+    "--garmin-address",
+    default=None,
+    help="Garmin BLE address (default: GARMIN_HEART_RATE_ADDRESS env var or built-in address).",
+)
 @click.option("--bpm", "initial_bpm", type=float, default=None, help="Manual BPM override.")
 @click.option("--duration", type=float, default=None, help="Stop after N seconds.")
 @click.option("--out", type=click.Path(file_okay=False), default=None)
@@ -404,6 +429,23 @@ def run(**kwargs: object) -> None:
         text_blend=kwargs["text_blend"],
         loop_bars=kwargs["loop_bars"],
     )
+    sensor = create_connection(
+        kwargs["connection"],
+        scenario=kwargs["scenario"],
+        seed=int(kwargs["seed"]),
+        address=kwargs["garmin_address"],
+    )
+    if isinstance(sensor, GarminHeartRateSensor):
+        console.print("[cyan]Connecting to Garmin heart-rate sensor...[/cyan]")
+        sensor.start()
+        if not sensor.wait_until_ready(timeout=10.0):
+            sensor.stop()
+            raise click.ClickException(
+                f"{sensor.error or 'Garmin heart-rate sensor did not connect.'} "
+                "Check that the strap is on/nearby and that the BLE address is "
+                "correct (--garmin-address or GARMIN_HEART_RATE_ADDRESS)."
+            )
+        console.print("[green]Garmin heart-rate sensor connected.[/green]")
     _execute(
         config,
         session_name=None,
@@ -412,6 +454,7 @@ def run(**kwargs: object) -> None:
         dashboard=not kwargs["no_dashboard"],
         interactive=bool(kwargs["interactive"]),
         initial_bpm=kwargs["initial_bpm"],
+        sensor=sensor,
     )
 
 

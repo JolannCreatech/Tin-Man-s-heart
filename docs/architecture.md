@@ -63,7 +63,7 @@ bus so it can be mixed and ducked independently.
 
 | Thread | Rate | Responsibility |
 |---|---|---|
-| sensor | 4 Hz | Simulated acquisition; timestamps each reading. |
+| sensor | 4 Hz (simulated) or BLE notifications (Garmin) | Acquisition; timestamps each reading. `src/diastole/connection/` provides both sources through the same `HeartRateSensor` interface. |
 | generation | up to 25 Hz | Owns the MRT2 state, arranger/scheduler, synth voice scheduling, metrics and MIDI snapshots. |
 | playback | 20 ms blocks | Drains the ring buffer, renders heartbeat + accompaniment, mixes/limits, writes the device and the WAV. Never runs inference. |
 | CLI/dashboard | 5 Hz | Reads immutable snapshots, sends commands. |

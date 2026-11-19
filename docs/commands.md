@@ -28,12 +28,16 @@ uv run diastole run --interactive
 uv run diastole run --no-audio --duration 10 --out outputs/record_only
 uv run diastole run --style rock
 uv run diastole run --style "acoustic folk, warm guitar"
+uv run diastole run --connection garmin
+uv run diastole run --connection garmin --garmin-address AA:BB:CC:DD:EE:FF
 ```
 
 | Option | Meaning |
 |---|---|
-| `--scenario NAME` | `rest`, `gradual`, `sudden`, `workout`, `demo`, `random`, `manual` |
-| `--bpm N` | manual BPM override at start |
+| `--scenario NAME` | `rest`, `gradual`, `sudden`, `workout`, `demo`, `random`, `manual` (ignored when `--connection garmin` is active) |
+| `--connection simulated\|garmin` | BPM source; default `simulated` |
+| `--garmin-address ADDR` | BLE address of the Garmin strap (default: `GARMIN_HEART_RATE_ADDRESS` env var or the built-in address) |
+| `--bpm N` | manual BPM override at start (works with both connections) |
 | `--duration N` | stop after N seconds (omit for open-ended) |
 | `--mock` | model-free engine |
 | `--no-audio` | record-only simulated sink |
@@ -69,6 +73,22 @@ uv run diastole run --style "acoustic folk, warm guitar"
 | `--loop-bars N` | MIDI loop length (default 16) |
 | `--temperature`, `--top-k`, `--cfg-notes`, `--cfg-musiccoca`, `--cfg-drums` | MRT2 sampling/CFG controls |
 | `--model NAME` | model directory under `assets/magenta-rt-v2/models` |
+
+### Garmin heart-rate input
+
+`--connection garmin` starts a BLE subscription to the standard Heart Rate
+service (`00002a37-…`) and feeds each notification into the same
+`PhysiologicalSample → BpmProcessor → BpmMapper` chain as the simulator. The
+sensor module is `src/diastole/connection/garmin.py` (moved from the standalone
+`src/hr/garmin_connection.py`).
+
+- First notification subscription must happen within 10 s, otherwise `run`
+  exits with an error (no silent simulated fallback).
+- `--bpm` and interactive `bpm <n>` still override the live reading.
+- BLE disconnects are reported as invalid/stale samples; the last good BPM is
+  held by the processing layer.
+- The heartbeat remains generated from the mapped tempo, not phase-locked to
+  individual strap beats.
 
 ## `diastole dev`
 

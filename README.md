@@ -45,6 +45,7 @@ uv run diastole run --interactive                    # type bpm/scenario/stop
 uv run diastole run --half-time                      # heavier, slower groove
 uv run diastole run --style rock                     # free-form MusicCoCa style prompt
 uv run diastole run --style acoustic                 # any genre/text you want
+uv run diastole run --connection garmin              # BPM from a Garmin BLE strap
 ```
 
 While running interactively:
@@ -55,6 +56,16 @@ scenario sudden
 status
 stop
 ```
+
+`--connection garmin` uses a Bluetooth Low Energy heart-rate strap instead of
+the simulated source. The script from `src/hr/garmin_connection.py` now lives in
+`src/diastole/connection/garmin.py` as a proper sensor: notifications are parsed
+into BPM samples and fed through the same processing, mapping and heartbeat as
+the simulator. The BLE address can be overridden with
+`GARMIN_HEART_RATE_ADDRESS` or `--garmin-address`. If the strap is not reachable
+within 10 s, `run` stops with a clear error instead of silently falling back to
+simulated BPM. Nothing is phase-locked to individual sensor beats: the mapped
+tempo drives the internal heartbeat clock, as before.
 
 `--style TEXT` is a free-form prompt passed to MusicCoCa (e.g. `rock`,
 `acoustic`, `electronic`, `jazz in a smoky bar`). With no `--style`, the current

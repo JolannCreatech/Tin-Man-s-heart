@@ -14,7 +14,7 @@ buffers, reporting and WAV/MIDI writing without leaving files behind.
 ## Unit suite
 
 ```bash
-uv run pytest -q          # 76 tests, ~6 s, no model load
+uv run pytest -q          # 85 tests, ~12 s, no model load
 uv run pytest --cov       # optional coverage
 uv run pytest tests/test_music_layers.py -q
 ```
@@ -34,7 +34,8 @@ so it never loads the 435 MB model or touches an audio device.
 | `test_reference.py` | cache index/digest determinism, style window selection, texture-specific caches. |
 | `test_pipeline.py` | end-to-end mock session (WAV/MIDI/JSON), manual BPM changes, concurrent stop, hybrid mix. |
 | `test_music_layers.py` | MIDI analysis, deterministic acoustic/electronic renders, voicings, percussion calibration, eight-bar pattern, half-time, heartbeat timing/variation/tail, mixer/gains/filters/noise gate, cache identity. |
-| `test_cli.py` | the CLI exposes exactly `run`, `dev` and `rec`, each with working help. |
+| `test_cli.py` | the CLI exposes exactly `run`, `dev` and `rec`, each with working help; CLI options are wired into the config. |
+| `test_connection.py` | BLE payload decoding, connection factory, Garmin connect/stop lifecycle with a fake Bleak client, manual override, CLI wiring/failure, and a pipeline driven by a Garmin BPM sample. |
 
 The suite includes real 1.2 s mock pipeline sessions that assert continuous
 frames, non-silence, exact WAV length, MIDI presence and report contents.
