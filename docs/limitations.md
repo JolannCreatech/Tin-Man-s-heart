@@ -33,7 +33,7 @@ limits of the current implementation.
   can be lower at high BPM even though onsets are much more frequent. Event rate
   is the meaningful response metric.
 
-## Iteration-2 musical layers
+## Iteration-2/3 musical layers
 
 - The MIDI is a **Basic Pitch transcription**, not a score. It merges vocals and
   accompaniment into one track; there is no verified vocal/instrumental split.
@@ -43,24 +43,57 @@ limits of the current implementation.
   chords, inversions and short passing harmony. Low-confidence chords
   (~0.50) are treated as passing material.
 - The selected loop (bars 44–59, Eb–Ab–Bb–Eb) is 32 s long and repeats. Longer
-  sessions will sound cyclical unless a future version switches loops.
-- The heartbeat is a fixed lub-dub/pulse pattern quantised to the live BPM. It
-  is stable and exact, but it is not expressive: there is no swing, human
-  timing, or physiological beat-to-beat variation beyond the smoothed BPM.
-- The instrumental render uses a tiny additive numpy synth. It is clean and
-  deterministic but deliberately simple; it is not a realistic piano/string
-  sample library.
-- MRT2 still colours the result and can still produce vocal-like or unstable
-  artefacts. The redesign removes the lead melody and drum pulse from its
-  conditioning and conditions it on an instrumental render, which reduces but
-  does not eliminate the problem.
+  sessions will sound cyclical unless a future version switches loops. The
+  electronic texture further collapses the loop to a **four-bar harmony cycle**
+  (Eb–Ab–Bb–Eb) repeated four times, which is deliberately hypnotic but still
+  repetitive. The groove itself is an eight-bar phrase with staged layering, so
+  the rhythm evolves even while the harmony cycles.
+- The heartbeat is a fixed lub-dub pattern quantised to the live BPM. It is
+  stable and exact, but it is not expressive: there is no swing, human timing,
+  or physiological beat-to-beat variation beyond the smoothed BPM. Iteration 4
+  adds four deterministic per-beat timbre/level variants, which breaks the
+  machine-gun repetition without introducing randomness or timing drift.
+- The iteration-4 heartbeat is shaped with a one-pole low-pass (140 Hz), a
+  longer decay, low-passed noise and tanh drive. That makes it deeper and more
+  rounded, but it is still a synthetic thump, not a recorded body sound. The
+  low-pass also removes some attack definition; `--heartbeat-lowpass 0` restores
+  the brighter attack for comparison, and `--heartbeat-subdivision 2` restores
+  the older offbeat tick.
+- The electronic arrangement is a small deterministic numpy synth (sine/tanh
+  bass, punch-bass layer, short stabs, sub pad, arpeggio, shimmer, and layered
+  synthetic drums). It is functional but not a sample library or a produced
+  house record. The kick in the conditioning render is intentionally absent from
+  the live mix so the heartbeat remains the only low pulse.
+- The harmony and eight-bar form are fixed, so the arrangement evolves through
+  layering and fills rather than through new chord changes. There is no
+  long-form section, breakdown or key change.
+- Each percussion voice is peak-calibrated, but the drum timbres are synthetic:
+  the snare/clap are noise-based and can read as bright or "plastic" on some
+  systems. `--percussion-gain` and `--no-percussion` are the quickest ablations.
+- The MRT2 atmosphere is band-limited to 250 Hz–6 kHz and ducked by both the
+  heartbeat and percussion transients. This reduces mud and masking, but it also
+  removes MRT2's low end and some of its high sparkle; it cannot supply sub-bass
+  or air.
+- The MRT2 noise-floor expander (threshold −26 dBFS, 4:1) attenuates the
+  continuous between-event bed, but it is a dynamic processor: if the generated
+  texture hovers around the threshold it can audibly breathe or pump. It also
+  cannot remove noise that sits inside an active texture, and because MRT2
+  content varies from run to run, a two-session A/B of the gate differs by more
+  than the isolated-bus measurement suggests. It is a targeted mitigation, not a
+  guarantee of silence.
+- MRT2 can still produce vocal-like or unstable artefacts. The redesign removes
+  the lead melody and drum pulse from its conditioning, conditions it on the
+  electronic render, lowers its gain and filters it, which reduces but does not
+  eliminate the problem.
 - The agent cannot subjectively hear audio. All claims here are numerical or
   structural; final musical acceptance requires a human listener.
 
 ## Reference song
 
 - The recording is never mixed in, and the default conditioning source is now
-  an **instrumental rendering of the MIDI transcription**, not the MP3. The MP3
+  an **instrumental rendering of the MIDI transcription**, not the MP3. By
+  default that render is the iteration-4 electronic groove; the acoustic
+  iteration-2 render remains available with `--texture acoustic`. The MP3
   remains available for comparison and for the `--conditioning audio` ablation.
 - Influence is still indirect:
   - 12-token MusicCoCa windows are coarse style descriptors.
@@ -68,6 +101,10 @@ limits of the current implementation.
     drifts away from that context; there is no re-prefill or sliding audio
     context.
   - The loop repeats, so style windows derived from a longer render also repeat.
+  - The text style prompt is blended at 0.62 by default, so text and audio
+    conditioning both matter. Changing text alone cannot turn an acoustic render
+    into a convincing house record; the electronic render and the deterministic
+    groove do most of that work.
 - The generated output is not expected to quote or reproduce the song's melody.
   Reference conditioning is a bias, not source separation or transcription.
 - The pitch profile comes from `basic_pitch_transcription.mid`; its accuracy is
@@ -99,11 +136,13 @@ limits of the current implementation.
 - On stop, the buffered tail is now drained and recorded
   (`drain_on_stop=True`), so the WAV includes the material that was queued for
   playback.
-- The output path has a smoothed per-layer mix, a master gain, an
-  instant-attack/smooth-release limiter and a hard clip guard. The 12 s real
-  hybrid check had peak 0.654 and 0 clipped samples. This is a safety net, not
-  an artistic mastering chain, and it does not guarantee perceived loudness or
-  spectral balance.
+- The output path has a smoothed per-layer mix, an MRT2 band-pass, a master
+  gain, an instant-attack/smooth-release limiter and a hard clip guard. The
+  electronic 24 s run had peak 0.940, RMS 0.083, 0 clipped samples and 8
+  limiter-reduction blocks; the limiter is catching heartbeat/bass transients
+  rather than running continuously, but this is a safety net, not an artistic
+  mastering chain. It does not guarantee perceived loudness or spectral
+  balance.
 - Underruns are faded rather than clicked, but a sustained underrun would still
   be audible as dropout. The acceptance run had zero underruns.
 - Startup has a ~0.4 s pre-roll/device-start handoff gap in generation metrics;

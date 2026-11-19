@@ -42,6 +42,15 @@ MASK_RAW = -1
 NUM_MIDI_PITCHES = 128
 DEFAULT_PPQ = 480
 
+# Bump when the deterministic render/voice code changes so cached conditioning
+# audio, style tokens and prefill state cannot silently describe an older mix.
+# v5: iteration-4 layered drums with calibrated per-voice percussion ceilings.
+# v6: iteration-5 dark-minor reharmonisation, darker stabs/arp and a shorter
+#     conditioning reverb tail.
+# v7: keep the syncopated 16th-note stab/arp rhythm while retaining the darker
+#     voices, so the groove's motion survives the reharmonisation.
+MIDI_RENDER_VERSION = 7
+
 
 # ---------------------------------------------------------------------------
 # Dataclasses
@@ -99,11 +108,20 @@ class ReferenceConfig:
     style_mode: str = "fixed"  # drift | fixed | loop
     style_position_seconds: float = 0.0
     style_speed: float = 1.0
-    text_style: str = "solo piano and warm strings, instrumental, no vocals"
-    text_style_blend: float = 0.65  # 0 = audio only, 1 = text only
+    text_style: str = (
+        "dark minor-key deep house, hypnotic and introspective, deep analog bass, "
+        "sparse minor piano stabs, dark atmospheric pads, restrained percussion, "
+        "nocturnal, instrumental, no vocals, no acoustic guitar, no cheerful melody"
+    )
+    text_style_blend: float = 0.62  # 0 = audio only, 1 = text only
     text_style_seed: int = 0
     midi_render_seconds: float = 48.0
     midi_render_cache: Path = DEFAULT_CACHE_DIR / "reference"
+    # The render that conditions MRT2 uses the same texture/percussion choice
+    # as the live arrangement, so the model hears the intended genre.
+    midi_render_texture: str = "electronic"
+    midi_render_percussion: bool = True
+    midi_render_half_time: bool = False
 
     def as_dict(self) -> dict:
         d = dataclasses.asdict(self)
@@ -182,9 +200,28 @@ class ArrangementConfig:
     mode: str = "hybrid"
     heartbeat: bool = True
     heartbeat_pattern: str = "heartbeat"  # heartbeat | pulse | kick
-    heartbeat_subdivision: int = 2  # ticks per beat; 0 disables ticks
+    # Offbeat ticks were the main metallic edge in iteration 3.  They are off by
+    # default now; set to 2 or 4 only when explicitly wanted.
+    heartbeat_subdivision: int = 0  # ticks per beat; 0 disables ticks
     accent_every: int = 4  # beats
     heartbeat_volume_accent: float = 0.22
+    # Heartbeat sound design (applied in the synth, not in the score).
+    heartbeat_lowpass_hz: float = 140.0
+    heartbeat_drive: float = 1.22
+    heartbeat_decay_scale: float = 1.35
+    heartbeat_organic: float = 0.08  # deterministic per-beat timbre/level variation
+    # Weight of the second harmonic inside the thump.  A little more body makes
+    # the pulse audible as a heartbeat on small speakers without lowering the
+    # low-pass cutoff (which would make it deeper but less distinct).
+    heartbeat_body: float = 0.32
+    # "acoustic" keeps the iteration-2 piano/string-like material; "electronic"
+    # renders a syncopated, percussion-forward electronic groove.
+    texture: str = "electronic"
+    # "dark_minor" replaces the transcribed major loop with an original
+    # C-minor-family progression; "analysis" keeps the detected progression.
+    harmonic_mode: str = "dark_minor"
+    percussion: bool = True
+    half_time: bool = False
     beats_per_bar: int = 4
     harmonic_rhythm_beats: int = 2
     enable_bass: bool = True
@@ -208,17 +245,34 @@ class ArrangementConfig:
 class MixConfig:
     """Per-layer gains, ducking and limiting for the output mixer."""
 
-    heartbeat_gain: float = 0.62
-    accompaniment_gain: float = 0.34
-    mrt2_gain: float = 0.52
+    heartbeat_gain: float = 1.05
+    accompaniment_gain: float = 0.44  # harmony/bass bus, trimmed to leave heartbeat room
+    percussion_gain: float = 0.95  # snare/clap/hats/toms bus, kept un-ducked
+    mrt2_gain: float = 0.26
     reference_gain: float = 0.0  # disabled by default
-    master_gain: float = 0.92
+    master_gain: float = 0.86
     limiter_threshold: float = 0.94
     limiter_release_seconds: float = 0.25
-    ducking: float = 0.0  # 0..1; sidechain MRT2/accompaniment from heartbeat
+    ducking: float = 0.35  # 0..1; heartbeat sidechain on MRT2/harmony
+    duck_percussion: float = 0.35  # extra MRT2 ducking from percussion transients
     duck_attack_seconds: float = 0.008
     duck_release_seconds: float = 0.22
     smooth_gain_seconds: float = 0.20
+    # MRT2 is used as an atmospheric layer in the electronic mix.  Band-limiting
+    # removes the acoustic/low-mid range the deterministic layers already own.
+    mrt2_filter: bool = True
+    mrt2_highpass_hz: float = 250.0
+    mrt2_lowpass_hz: float = 6000.0
+    # The model output carries a low-level continuous bed between musical
+    # events.  Removing MRT2 in the diagnostic captures removed the persistent
+    # background noise, so the fix is applied to that bus only: a soft downward
+    # expander attenuates the bed when the atmosphere is quiet while leaving the
+    # active texture untouched.  The ratio is deliberately gentle (2:1, not a
+    # hard gate) so the atmosphere never chatters.
+    mrt2_noise_gate: bool = True
+    mrt2_gate_threshold_db: float = -26.0
+    mrt2_gate_ratio: float = 4.0
+    mrt2_gate_release_seconds: float = 0.15
     record_stems: bool = False
     reference_audio: Path | None = None
 

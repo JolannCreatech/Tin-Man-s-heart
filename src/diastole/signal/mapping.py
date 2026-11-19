@@ -55,7 +55,7 @@ def _lerp(lo: float, hi: float, t: float) -> float:
 class BpmMapper:
     """Map a smoothed BPM state to musical parameters.
 
-    The default mapping (documented in PLAN.md) is:
+    The default mapping (documented in docs/mapping.md) is:
       tempo            = 30 + 0.65*bpm          (clamped 50..180)
       energy           = arousal
       density          = 0.20 + 0.65*arousal

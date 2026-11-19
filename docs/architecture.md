@@ -15,16 +15,19 @@ BpmMapper
     -> MusicalParameters(tempo, density, activity, dynamics, intensity, ...)
 ┌────────────────────────── generation thread ──────────────────────────┐
 │ MusicalTimeline (full, written to MIDI)                               │
-│   hybrid: MidiArranger walks the beat clock -> bass/pad/lead events   │
+│   hybrid: MidiArranger walks the beat clock                          │
+│           shared 8-bar pattern -> harmony/bass + percussion events   │
 │   legacy: TimelineScheduler on a 16th-note grid                       │
-│ MRT2 conditioning timeline (hybrid: bass + pad only)                  │
+│ MRT2 conditioning timeline (hybrid: harmonic voices only)             │
 │   -> FrameAdapter -> style[12] + notes[128] + drum[1] at 25 Hz        │
 │ MRT2Engine (persistent streaming state)                               │
 │   -> 1920x2 float32 @ 48 kHz per frame -> RingBuffer                  │
 └───────────────────────────────────────────────────────────────────────┘
 RingBuffer -> AudioPlayer thread
-    HeartbeatSynth (live BPM) + AccompanimentSynth (pre-rendered voices)
-    -> LayerMixer (per-layer gains, ducking, limiter, clip guard)
+    HeartbeatSynth (live BPM, low-pass + drive, cross-block tail)
+    + AccompanimentSynth x2 (harmony/bass and percussion buses)
+    -> LayerMixer (MRT2 band-pass, per-layer gains, dual sidechain duck,
+                   limiter, clip guard)
     -> CoreAudio
     -> WavRecorder -> audio.wav (actual mixed output)
 ```
@@ -32,19 +35,29 @@ RingBuffer -> AudioPlayer thread
 `MusicalTimeline` is the single source of truth for the full arrangement. The
 MIDI writer and the 25 Hz adapter read the same event objects, so the score on
 disk and the tensors sent to the model cannot drift apart. In `hybrid` mode a
-second, reduced conditioning timeline carries only bass and pad notes; the lead
-theme and the heartbeat pulse are deliberately kept away from MRT2.
+second, reduced conditioning timeline carries the harmonic/bass voices
+(acoustic `bass`/`pad`, or electronic `ebass`/`sub`/`stab`); the lead theme and
+the heartbeat pulse are deliberately kept away from MRT2. The electronic default
+uses `harmonic_mode=dark_minor`, an original eight-bar C-minor-family progression
+(`Cm9–Abmaj7–Fm9–G7b9–Cm9–Abmaj7–Dbmaj7–G7b9`) with extended voicings, instead of
+the analysed Eb-major loop; `--harmonic-mode analysis` restores the transcribed
+harmony for comparison.
 
-## Three layers
+## Four layers
 
 | Layer | Implementation | Thread | Depends on inference? |
 |---|---|---|---|
 | A. Heartbeat | `audio/synth.py::HeartbeatSynth` | playback | no |
 | B. MRT2 | `generation/engine.py` | generation | yes |
-| C. MIDI arrangement | `music/arranger.py` + `audio/synth.py::AccompanimentSynth` | generation schedules; playback renders | no (the playback thread keeps adding pre-rendered voices) |
+| C. Harmony/bass | `music/arranger.py` + `audio/synth.py::AccompanimentSynth` | generation schedules; playback renders | no (the playback thread keeps adding pre-rendered voices) |
+| D. Percussion | `music/arranger.py` + dedicated `AccompanimentSynth` | generation schedules; playback renders | no |
 
 The heartbeat advances an absolute beat counter from the current BPM, so it
-stays exact across inference stalls and tempo changes.
+stays exact across inference stalls and tempo changes. In the electronic
+texture the heartbeat is the only low four-on-the-floor pulse in the live mix:
+the percussion bus emits layered snare/clap backbeats, hats, shaker and toms
+but no kick. The percussion bus is rendered separately from the harmony/bass
+bus so it can be mixed and ducked independently.
 
 ## Threading and real-time behaviour
 
@@ -108,19 +121,54 @@ recording changes generation rather than merely playing alongside it.
 - By default the conditioning source is an **instrumental rendering of the MIDI
   transcription**, not the MP3 (`ReferenceConfig.conditioning_source="midi"`).
   The 4/4 120 BPM transcription is analysed, a 16-bar loop is selected
-  (bars 44–59, Eb–Ab–Bb–Eb), and a 48 s deterministic bass/pad/lead render is
-  cached under `.cache/reference/`.
+  (bars 44–59, Eb–Ab–Bb–Eb), and a 48 s deterministic render is cached under
+  `.cache/reference/`.
+- `--texture electronic` (default) renders that loop with the shared eight-bar
+  electronic pattern (deep and punch bass, offbeat stabs, sub pad, arpeggio,
+  shimmer, and layered snare/clap/hats/shaker/toms, plus a four-on-the-floor
+  kick for the conditioning render only). `--texture acoustic` restores the
+  iteration-2 bass/pad/lead render. The texture, percussion flag, half-time
+  flag and render version are part of the render, style-token and prefill cache
+  identities, so the model always hears the same genre as the live arrangement.
 - MusicCoCa embeds 10 s windows with a 5 s hop across that render, producing 10
   style windows of 12 RVQ tokens; the active window advances with session time
   (`fixed`, `drift` or `loop` modes). A text embedding can be blended in before
   tokenisation (`--text-style`, `--text-blend`) so the model is nudged toward
-  "instrumental, no vocals".
+  "punchy electronic house, syncopated percussion, prominent snare backbeat,
+  deep analog bass, arpeggiated synths, dark atmospheric pads, driving,
+  instrumental, no vocals, no acoustic guitar".
 - The prefill excerpt is taken from the same render, so the transformer state
-  continues instrumental material rather than a vocal recording.
+  continues the intended electronic texture rather than a vocal recording or
+  the older acoustic arrangement.
 - The MP3 remains available for the `--conditioning audio` ablation and is
   still analysed for comparison; it is never mixed into the output.
 - The pitch-class profile for the legacy note scheduler comes from
   `music/basic_pitch_transcription.mid`, voiced in MIDI register 48–76.
+
+### Mixing and atmosphere
+
+`LayerMixer` applies, in order:
+
+1. a stateful 2nd-order high-pass at **250 Hz** and low-pass at **6 kHz** to
+   the MRT2 layer, so it cannot fight the heartbeat/bass or add brittle highs;
+2. a soft downward expander on the MRT2 bus (threshold −26 dBFS, 4:1,
+   0.15 s release). Diagnostics showed MRT2 was the source of the continuous
+   background bed between events; the expander attenuates that bed while leaving
+   the active atmosphere untouched;
+3. smoothed per-layer gains (default heartbeat 1.05, harmony/bass 0.44,
+   percussion 0.95, MRT2 0.26, master 0.86);
+4. a heartbeat-triggered sidechain duck on MRT2/harmony (depth 0.35, 8 ms
+   attack-like envelope, 220 ms release) plus an extra percussion-triggered
+   duck on MRT2 only (depth 0.35, faster release). The percussion bus itself is
+   never ducked, so the backbeat stays punchy;
+5. an instant-attack / smooth-release limiter at 0.94 and a hard clip guard.
+
+The heartbeat itself is shaped in `HeartbeatSynth`: a 72→36 Hz lub and 60→32 Hz
+dub, four deterministic per-beat variants, a low-passed noise transient, a
+longer decay, a second-harmonic "body" term that adds presence without lowering
+the 140 Hz low-pass, no offbeat tick by default, and soft tanh saturation on the
+summed thump bus. Percussion voices are peak-calibrated per kind so no single
+drum can dominate the limiter.
 
 ## Session artifacts
 

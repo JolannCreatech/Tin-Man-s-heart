@@ -86,3 +86,42 @@ def test_missing_reference_cache_falls_back(tmp_path) -> None:
     ref.load_audio()
     # No style cache prepared: the runtime fallback must stay well-formed.
     assert ref.style_tokens_for_session(0.0) == [-1] * 12
+
+
+def test_render_texture_changes_conditioning_identity(tmp_path) -> None:
+    import dataclasses
+
+    config = _make_reference(tmp_path)
+    electronic = ReferenceMusic(
+        dataclasses.replace(
+            config,
+            conditioning_source="midi",
+            midi_render_cache=tmp_path / "render",
+            midi_render_texture="electronic",
+        )
+    )
+    acoustic = ReferenceMusic(
+        dataclasses.replace(
+            config,
+            conditioning_source="midi",
+            midi_render_cache=tmp_path / "render",
+            midi_render_texture="acoustic",
+        )
+    )
+    assert electronic.style_cache_path != acoustic.style_cache_path
+    assert (
+        electronic.prefill_tokens_cache_path
+        != acoustic.prefill_tokens_cache_path
+    )
+
+    half_time = ReferenceMusic(
+        dataclasses.replace(
+            config,
+            conditioning_source="midi",
+            midi_render_cache=tmp_path / "render",
+            midi_render_texture="electronic",
+            midi_render_half_time=True,
+        )
+    )
+    assert half_time.style_cache_path != electronic.style_cache_path
+    assert half_time.prefill_tokens_cache_path != electronic.prefill_tokens_cache_path

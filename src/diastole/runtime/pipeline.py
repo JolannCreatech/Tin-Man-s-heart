@@ -397,7 +397,7 @@ class Pipeline:
                 self.timeline.add_note(
                     event.time, event.pitch, event.duration, velocity=velocity
                 )
-                if event.kind in ("bass", "pad"):
+                if event.kind in ("bass", "pad", "ebass", "sub", "stab"):
                     self.cond_timeline.add_note(
                         event.time, event.pitch, event.duration, velocity=velocity
                     )
@@ -617,6 +617,9 @@ class Pipeline:
         report: dict = {
             "mode": self.mode,
             "heartbeat": bool(self.config.arrangement.heartbeat),
+            "texture": self.config.arrangement.texture,
+            "percussion": bool(self.config.arrangement.percussion),
+            "half_time": bool(self.config.arrangement.half_time),
             "loop_start_bar": None,
             "loop_bars": int(self.config.arrangement.loop_bars),
             "layers": self.layers.stats() if self.layers is not None else None,

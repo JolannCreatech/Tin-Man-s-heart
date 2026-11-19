@@ -1,141 +1,84 @@
 # Testing and reproduction
 
-## Unit / integration suite
+## `diastole dev` (recommended)
 
 ```bash
-uv run pytest -q          # 54 tests, ~5 s, no model load
+uv run diastole dev             # pytest + 1.6 s mock smoke session
+uv run diastole dev --no-smoke  # tests only
+```
+
+The smoke session uses the mock engine, no audio device, no model load and a
+temporary output directory. It exercises the signal chain, scheduler, adapter,
+buffers, reporting and WAV/MIDI writing without leaving files behind.
+
+## Unit suite
+
+```bash
+uv run pytest -q          # 76 tests, ~6 s, no model load
 uv run pytest --cov       # optional coverage
-uv run pytest tests/test_processing.py -q
+uv run pytest tests/test_music_layers.py -q
 ```
 
 The default suite uses `-m 'not integration'` (configured in `pyproject.toml`),
 so it never loads the 435 MB model or touches an audio device.
 
-| File | Tests | Coverage |
-|---|---:|---|
-| `test_processing.py` | 9 | range/outlier rejection, median spike suppression, staleness, duplicate timestamps, slew limit, trend/variability, reset/fallback. |
-| `test_mapping.py` | 4 | monotonic BPM→parameters, bounds, drum gate, subdivision. |
-| `test_sensors.py` | 5 | scenarios, manual override, reset clock, status, determinism. |
-| `test_timeline.py` | 7 | notes/drums, tempo map, tick conversion, atomic MIDI, scheduler continuity, pitch constraints. |
-| `test_adapter.py` | 4 | note on/off/sustain/onset tokens, drum token, style validation. |
-| `test_ring_buffer.py` | 5 | wraparound, capacity, underruns, clear, fill. |
-| `test_engine.py` | 3 | conditioning layout/offset/masks, mock engine determinism. |
-| `test_reference.py` | 4 | cache index/digest determinism, style window selection, pitch profile fallback. |
-| `test_pipeline.py` | 4 | end-to-end mock session (WAV/MIDI/JSON), manual BPM changes parameters, concurrent `stop()` produces one complete report, hybrid mode renders/records the mix. |
-| `test_music_layers.py` | 9 | real MIDI analysis, deterministic render/cache, voice shapes, beat-locked arranger (60/120 BPM), BPM-exact heartbeat, accompaniment scheduling, mixer gains/limiter/reference, gain smoothing. |
+| File | Coverage |
+|---|---|
+| `test_processing.py` | BPM range/outlier rejection, median spike suppression, staleness, slew limit. |
+| `test_mapping.py` | monotonic BPM → parameters, bounds, drum gate, subdivision. |
+| `test_sensors.py` | scenarios, manual override, reset clock, status, determinism. |
+| `test_timeline.py` | notes/drums, tempo map, tick conversion, atomic MIDI, scheduler continuity. |
+| `test_adapter.py` | note on/off/sustain/onset tokens, drum token, style validation. |
+| `test_ring_buffer.py` | wraparound, capacity, underruns, clear, fill. |
+| `test_engine.py` | conditioning layout/offset/masks, mock engine determinism. |
+| `test_reference.py` | cache index/digest determinism, style window selection, texture-specific caches. |
+| `test_pipeline.py` | end-to-end mock session (WAV/MIDI/JSON), manual BPM changes, concurrent stop, hybrid mix. |
+| `test_music_layers.py` | MIDI analysis, deterministic acoustic/electronic renders, voicings, percussion calibration, eight-bar pattern, half-time, heartbeat timing/variation/tail, mixer/gains/filters/noise gate, cache identity. |
+| `test_cli.py` | the CLI exposes exactly `run`, `dev` and `rec`, each with working help. |
 
 The suite includes real 1.2 s mock pipeline sessions that assert continuous
 frames, non-silence, exact WAV length, MIDI presence and report contents.
 
 ## Real-model checks
 
-```bash
-uv run diastole selftest          # assets, MLX import, devices, WAV
-uv run diastole selftest --full   # + 3 real MRT2 frames, prints peak and ms/frame
-```
-
-Expected: all checks PASS; `MRT2 streaming step` peak well above `1e-4` and
-around 24–30 ms/frame on an M2.
-
-## Reproduce the acceptance run
+The first `run` or `rec` builds the reference style, pitch profile and
+SpectroStream prefill, then caches them in `.cache/`. The first build costs
+roughly 30 s for encoding plus 26 s for the 650-frame prefill; later runs load
+the state in ~0.01 s.
 
 ```bash
-# optional, only if .cache/ is empty
-uv run diastole prepare
-
-# model-free pipeline sanity check
-uv run diastole demo --mock --no-audio --no-dashboard --duration 42 --out outputs/mock_demo
-
-# real model + real audio output
-uv run diastole demo --duration 42 --no-dashboard --out outputs/final_demo
+uv run diastole rec --duration 24 --bpm 70 --out outputs/check
+uv run diastole run --duration 24 --bpm 70 --no-dashboard --out outputs/check_live
 ```
 
-The real run prints the selected audio sink. On this Mac it is `sounddevice`
-(CoreAudio). If no device is available it falls back to a paced simulated sink;
-the WAV and buffer metrics are still produced, but `playback.audible` is false.
+Expected in the report: peak well above 0.01, no NaN, 0 clipped samples,
+0 underruns, mean inference around 25 ms/frame (40 ms budget), all validation
+flags true.
 
-### Live manual BPM check
-
-The interactive `bpm <n>` command and `Pipeline.set_manual_bpm()` use the same
-path. A scriptable real-model check:
+## What to verify in the report
 
 ```python
-from pathlib import Path
-import time
-from diastole.config import RuntimeConfig
-from diastole.runtime.pipeline import Pipeline
-
-p = Pipeline(
-    RuntimeConfig(duration=22.0, scenario="rest", output_dir=Path("outputs/manual_bpm")),
-    use_reference=True,
-    session_name="manual_bpm_live",
-    progress=print,
-)
-p.set_manual_bpm(62); p.start()
-time.sleep(5); p.set_manual_bpm(145)
-time.sleep(8); p.set_manual_bpm(75)
-time.sleep(7); p.stop()
+import glob, json
+r = json.load(open(sorted(glob.glob("outputs/check/*/report.json"))[-1]))
+print(r["latency_ms"])    # mean ~25 ms, p95 < 30 ms, budget 40 ms
+print(r["buffer"])        # underruns 0, dropped 0
+print(r["audio"])         # peak > 0.01, no NaN, clipped 0
+print(r["validation"])    # all true
+print(r["musical"])       # tempo/density/onset rates
+print(r["prefill"])       # used, cache_hit, compute/load seconds
+print(r["arrangement"])   # mode, key, loop, chords, mixer layer stats
 ```
 
-The resulting report should show smoothed BPM rising toward 145, then falling
-toward 75 under the 12 BPM/s slew limit, with higher onset/drum rates in the
-high-BPM segment. The verified run is recorded in `IMPLEMENTATION_LOG.md`.
+## Live manual BPM check
 
-### What to verify in the report
+Type `bpm 120` in an interactive `run` session, or use `Pipeline.set_manual_bpm()`
+directly. Both paths are identical. The smoothed BPM follows the new value under
+the 12 BPM/s slew limit, and the mapped tempo drives the arrangement and the
+heartbeat.
 
-Open the newest `outputs/final_demo/*/report.json`:
+## Heartbeat timing check
 
-```python
-import json, glob
-r = json.load(open(sorted(glob.glob("outputs/final_demo/*/report.json"))[-1]))
-print(r["latency_ms"])       # mean ~25 ms, p95 < 30 ms, budget 40 ms
-print(r["buffer"])           # underruns 0, dropped 0
-print(r["audio"])            # peak > 0.01, no NaN, clipped 0
-print(r["validation"])       # all true
-print(r["musical"])          # high-BPM onset/drum rates > low-BPM rates
-print(r["prefill"])          # used, cache_hit, compute/load seconds
-print(r["arrangement"])      # mode, key, loop, chords, mixer layer stats
-```
-
-### Iteration-2 checks
-
-```bash
-# MIDI material only (no MRT2, no heartbeat)
-uv run diastole run --mock --no-audio --no-dashboard --duration 5 \
-  --mode midi --mrt2-gain 0 --no-heartbeat --out outputs/midi_only
-
-# Heartbeat-only capture at a fixed BPM; verifies Layer A timing
-uv run diastole run --mock --no-audio --no-dashboard --no-reference --duration 10 \
-  --bpm 72 --mode midi --mrt2-gain 0 --accompaniment-gain 0 \
-  --heartbeat-gain 1.0 --master-gain 1.0 --out outputs/heartbeat_only
-
-# Controlled A-E suite
-uv run diastole experiments --duration 15 --bpm 70 --out outputs/experiments
-```
-
-For the heartbeat-only capture, detect low-band peaks and check that intervals
-equal `60 / mapped_tempo`. At raw BPM 72 the mapping gives tempo 76.8, so the
-expected period is 0.78125 s. The verified capture measured a median interval of
-**0.7812 s**, standard deviation **0.0001 s** (CV 0.00013) across 13 thumps —
-i.e. sample-accurate and independent of inference. See `EXPERIMENTS.md`.
-
-Acceptance thresholds used here:
-
-| Check | Threshold |
-|---|---|
-| Continuous audio | 1051 frames for 42.04 s at 25 Hz |
-| Real-time | mean inference < 40 ms/frame, 0 underruns, 0 dropped |
-| Audible | `playback.mode == "sounddevice"` and `validation.audible_output` |
-| Non-silent | peak > 0.01, no NaN, no clipped samples |
-| Musical response | high-BPM onset and drum rates clearly exceed low-BPM rates |
-| Continuity | MIDI note/drum events span the session; one WAV/MIDI per session |
-| Reference | style windows > 0 and `prefill.used` true |
-| Heartbeat | `heartbeat_beat_events` > 0; offline period matches mapped tempo |
-| MIDI material | `arrangement.key`, loop and chord list present; render non-silent |
-| Mix safety | 0 clipped samples; limiter is a final guard, not a substitute for gains |
-
-## Timing note
-
-The host has no GNU `timeout` command. Long real-model commands are run with the
-agent/tool timeout or in the background; internal durations are reported by the
-session itself (`session.wall_seconds`, `audio_seconds`, `latency_ms`).
+With a fixed BPM, the heartbeat intervals equal `60 / mapped_tempo`, not
+`60 / raw_bpm`. At raw BPM 70 the mapping gives tempo 75.5, so the expected
+period is 0.79470 s; a verified capture measured 0.79467 s. The heartbeat is
+generated from the mapped tempo and is not phase-locked to an external sensor.

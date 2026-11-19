@@ -21,6 +21,7 @@ from diastole.music.midi_analysis import MidiAnalysis
 from diastole.music.midi_render import (
     LoopMaterial,
     chord_voicing,
+    electronic_pattern,
     loop_material,
     pitch_near,
 )
@@ -32,7 +33,9 @@ class ArrangementEvent:
 
     start_sample: int
     time: float
-    kind: str  # bass | pad | lead
+    # bass | ebass | punchbass | pad | sub | stab | arp | shimmer | lead |
+    # hat | openhat | shaker | snare | clap | tom
+    kind: str
     pitch: int
     duration: float
     velocity: int
@@ -87,6 +90,8 @@ class MidiArranger:
         return self.material.chords[0] if self.material.chords else None
 
     def _build_onsets(self) -> list[_Onset]:
+        if self.config.texture == "electronic":
+            return self._build_electronic_onsets()
         cfg = self.config
         bpb = max(1, int(cfg.beats_per_bar))
         onsets: list[_Onset] = []
@@ -143,8 +148,33 @@ class MidiArranger:
         onsets.sort(key=lambda o: (o.beat, o.kind, o.pitch))
         return onsets
 
+    def _build_electronic_onsets(self) -> list[_Onset]:
+        """Syncopated electronic groove from the shared pattern function.
+
+        The same function renders the conditioning audio, so the model and the
+        live arrangement follow the same eight-bar energy arc.  No kick is
+        emitted live: the heartbeat owns the low pulse.
+        """
+
+        cfg = self.config
+        bars = max(1, int(round(self.loop_beats / 4.0)))
+        pattern = electronic_pattern(
+            self.material, cfg, bars=bars, include_kick=False
+        )
+        return [
+            _Onset(
+                onset.beat,
+                onset.kind,
+                onset.pitch,
+                onset.duration_beats,
+                onset.velocity,
+            )
+            for onset in pattern
+            if onset.kind != "kick"
+        ]
+
     def _build_drums(self) -> list[DrumOnset]:
-        """Documentation of the heartbeat rhythm used by the playback synth."""
+        """Documentation of the heartbeat/percussion rhythm for the score."""
 
         cfg = self.config
         if not cfg.heartbeat:
@@ -159,7 +189,7 @@ class MidiArranger:
                 accent = beat % max(1, cfg.accent_every) == 0
                 beats.append(DrumOnset(t, 36, 112 if accent else 92))
                 if cfg.heartbeat_pattern == "heartbeat":
-                    dub = abs_beat + 0.30
+                    dub = abs_beat + 0.28
                     beats.append(
                         DrumOnset(
                             dub * 60.0 / max(1.0, self.material.bpm),
@@ -176,6 +206,12 @@ class MidiArranger:
                                 42,
                                 46 if accent else 38,
                             )
+                        )
+                if cfg.texture == "electronic" and cfg.percussion:
+                    backbeats = (2,) if cfg.half_time else (1, 3)
+                    if beat in backbeats:
+                        beats.append(
+                            DrumOnset(t, 39, 84 if beat == 3 else 78)
                         )
         beats.sort(key=lambda d: d.time)
         return beats

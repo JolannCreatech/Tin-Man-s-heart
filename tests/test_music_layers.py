@@ -8,12 +8,23 @@ from __future__ import annotations
 
 import numpy as np
 
-from diastole.audio.mixer import LayerMixer, Limiter, SmoothedGain
+from diastole.audio.mixer import (
+    DownwardExpander,
+    LayerFilter,
+    LayerMixer,
+    Limiter,
+    RealtimeLayers,
+    SmoothedGain,
+)
 from diastole.audio.synth import AccompanimentSynth, HeartbeatSynth
 from diastole.config import REFERENCE_MIDI, ArrangementConfig, MixConfig
 from diastole.music.arranger import MidiArranger
 from diastole.music.midi_analysis import analyze_midi
 from diastole.music.midi_render import (
+    dark_minor_progression,
+    electronic_pattern,
+    harmony_progression,
+    house_progression,
     load_or_render,
     loop_material,
     render_arrangement,
@@ -62,11 +73,335 @@ def test_loop_material_and_render_are_deterministic(tmp_path) -> None:
 
 
 def test_render_voice_shapes_and_decay() -> None:
-    for kind in ("bass", "pad", "lead"):
+    for kind in (
+        "bass",
+        "pad",
+        "lead",
+        "ebass",
+        "punchbass",
+        "arp",
+        "shimmer",
+        "stab",
+        "sub",
+        "kick",
+        "snare",
+        "hat",
+        "openhat",
+        "shaker",
+        "tom",
+        "clap",
+    ):
         wave = render_voice(kind, 60, 0.25, 0.8, 8000)
         assert wave.dtype == np.float32
         assert wave.shape == (2000,)
         assert np.max(np.abs(wave)) > 0.0
+
+
+def test_percussion_voices_are_level_calibrated() -> None:
+    # Raw layered drums used to peak 5-10x above the bass, which made the mix
+    # limiter pump on every backbeat.  Each kind now has a calibrated ceiling,
+    # while velocity still scales the hit linearly.
+    for kind, pitch in (
+        ("kick", 36),
+        ("snare", 38),
+        ("clap", 39),
+        ("hat", 42),
+        ("openhat", 46),
+        ("shaker", 70),
+        ("tom", 45),
+    ):
+        loud = render_voice(kind, pitch, 0.25, 1.0, 48000)
+        soft = render_voice(kind, pitch, 0.25, 0.5, 48000)
+        loud_peak = float(np.max(np.abs(loud)))
+        soft_peak = float(np.max(np.abs(soft)))
+        assert 0.0 < loud_peak <= 1.0
+        # Same waveform shape, so half velocity is exactly half the peak.
+        assert abs(soft_peak / loud_peak - 0.5) < 1e-3
+
+
+def test_house_progression_is_a_stable_four_bar_cycle() -> None:
+    analysis = analyze_midi(REFERENCE_MIDI)
+    material = loop_material(analysis)
+    progression = house_progression(material, bars=4)
+    assert len(progression) == 4
+    assert [chord.symbol for chord in progression] == ["Eb", "Ab", "Bb", "Eb"]
+    # Consecutive bars with the same harmony must collapse, not repeat.
+    assert all(
+        a.symbol != b.symbol for a, b in zip(progression, progression[1:])
+    )
+
+
+def test_dark_minor_progression_is_original_and_extended() -> None:
+    analysis = analyze_midi(REFERENCE_MIDI)
+    material = loop_material(analysis)
+    dark = ArrangementConfig(harmonic_mode="dark_minor")
+    analysis_mode = ArrangementConfig(harmonic_mode="analysis")
+
+    progression = harmony_progression(material, dark, bars=4)
+    assert [c.symbol for c in progression] == [
+        "Cm9",
+        "Abmaj7",
+        "Fm9",
+        "G7b9",
+        "Cm9",
+        "Abmaj7",
+        "Dbmaj7",
+        "G7b9",
+    ]
+    # It is a genuinely new progression, not the detected Eb-major loop.
+    assert [c.symbol for c in harmony_progression(material, analysis_mode, bars=4)] == [
+        "Eb",
+        "Ab",
+        "Bb",
+        "Eb",
+    ]
+    # Extended colours are present and the bass is anchored low.
+    assert len(progression[0].pitch_classes) == 5  # Cm9
+    assert progression[0].pitch_classes[3] == 10  # Bb, the minor seventh
+    assert progression[0].pitch_classes[4] == 2  # D, the ninth
+    assert all(chord.bass_pitch < 48 for chord in progression)
+    # Both modes share the same public chord-building entry point.
+    assert dark_minor_progression() == progression
+
+
+def test_dark_minor_pattern_uses_the_new_harmony() -> None:
+    analysis = analyze_midi(REFERENCE_MIDI)
+    material = loop_material(analysis)
+    dark = electronic_pattern(
+        material, ArrangementConfig(harmonic_mode="dark_minor"), bars=8
+    )
+    analysis_pattern = electronic_pattern(
+        material, ArrangementConfig(harmonic_mode="analysis"), bars=8
+    )
+    dark_bass = sorted({o.pitch % 12 for o in dark if o.kind == "ebass"})
+    analysis_bass = sorted({o.pitch % 12 for o in analysis_pattern if o.kind == "ebass"})
+    assert 0 in dark_bass  # C
+    assert {8, 5, 7, 1} <= set(dark_bass)  # Ab, F, G, Db
+    assert dark_bass != analysis_bass
+    # The pattern still contains the same rhythmic identity.
+    assert {o.kind for o in dark} >= {
+        "snare",
+        "clap",
+        "hat",
+        "shaker",
+        "tom",
+        "ebass",
+        "punchbass",
+        "stab",
+        "sub",
+    }
+
+
+def test_mrt2_noise_gate_reduces_only_the_quiet_bed() -> None:
+    sample_rate = 8000
+    t = np.arange(sample_rate, dtype=np.float64) / sample_rate
+    loud = (0.3 * np.sin(2.0 * np.pi * 300.0 * t)).astype(np.float32)
+    quiet = (0.003 * np.sin(2.0 * np.pi * 300.0 * t)).astype(np.float32)
+    loud_out = DownwardExpander(
+        -38.0, 2.0, sample_rate, release_seconds=0.05
+    ).process(loud[:, None])[:, 0]
+    quiet_out = DownwardExpander(
+        -38.0, 2.0, sample_rate, release_seconds=0.05
+    ).process(quiet[:, None])[:, 0]
+    # Active atmosphere passes almost untouched.
+    assert float(np.sqrt(np.mean(loud_out**2))) > 0.20
+    # The quiet bed is attenuated by roughly the expansion ratio.
+    quiet_rms = float(np.sqrt(np.mean(quiet**2)))
+    assert float(np.sqrt(np.mean(quiet_out**2))) < 0.25 * quiet_rms
+    assert float(np.sqrt(np.mean(quiet_out**2))) > 0.05 * quiet_rms
+
+
+def test_electronic_render_is_deterministic_and_percussive(tmp_path) -> None:
+    analysis = analyze_midi(REFERENCE_MIDI)
+    kwargs = dict(seconds=4.0, sample_rate=8000, seed=3)
+    electronic = render_arrangement(
+        analysis, config=ArrangementConfig(texture="electronic", percussion=True), **kwargs
+    )
+    acoustic = render_arrangement(
+        analysis, config=ArrangementConfig(texture="acoustic"), **kwargs
+    )
+    again = render_arrangement(
+        analysis, config=ArrangementConfig(texture="electronic", percussion=True), **kwargs
+    )
+    assert np.array_equal(electronic, again)
+    assert not np.array_equal(electronic, acoustic)
+    assert electronic.shape == (4 * 8000, 2)
+    assert float(np.max(np.abs(electronic))) > 0.1
+
+    # The two textures must use different cache files and conditioning audio.
+    _, e_path = load_or_render(
+        analysis, seconds=2.0, sample_rate=8000,
+        config=ArrangementConfig(texture="electronic"), directory=tmp_path,
+    )
+    _, a_path = load_or_render(
+        analysis, seconds=2.0, sample_rate=8000,
+        config=ArrangementConfig(texture="acoustic"), directory=tmp_path,
+    )
+    assert e_path != a_path
+
+
+def test_heartbeat_lowpass_tames_high_frequencies() -> None:
+    sample_rate = 8000
+    bright = HeartbeatSynth(
+        sample_rate,
+        ArrangementConfig(
+            heartbeat_lowpass_hz=0.0, heartbeat_drive=1.0, heartbeat_decay_scale=1.0
+        ),
+    )
+    warm = HeartbeatSynth(
+        sample_rate,
+        ArrangementConfig(
+            heartbeat_lowpass_hz=135.0, heartbeat_drive=1.4, heartbeat_decay_scale=1.35
+        ),
+    )
+    for synth in (bright, warm):
+        synth.set_bpm(60.0)
+    bright_audio = np.concatenate([bright.render(i, 400) for i in range(0, 8000, 400)])
+    warm_audio = np.concatenate([warm.render(i, 400) for i in range(0, 8000, 400)])
+    assert np.max(np.abs(warm_audio)) > 0.01
+
+    def high_ratio(x: np.ndarray) -> float:
+        spectrum = np.abs(np.fft.rfft(x.astype(np.float64)))
+        freqs = np.fft.rfftfreq(x.size, 1.0 / sample_rate)
+        total = float(np.sum(spectrum**2))
+        high = float(np.sum(spectrum[freqs > 300.0] ** 2))
+        return high / max(1e-12, total)
+
+    assert high_ratio(warm_audio) < 0.25 * high_ratio(bright_audio)
+
+
+def test_electronic_arranger_adds_percussion_without_lead() -> None:
+    analysis = analyze_midi(REFERENCE_MIDI)
+    arranger = MidiArranger(
+        analysis,
+        ArrangementConfig(texture="electronic", percussion=True),
+        sample_rate=8000,
+    )
+    kinds = {onset.kind for onset in arranger._onsets}
+    assert {"ebass", "punchbass", "stab", "sub", "hat", "openhat", "shaker", "tom", "snare", "clap"} <= kinds
+    assert "lead" not in kinds
+    assert "kick" not in kinds  # the heartbeat owns the low pulse live
+
+    no_percussion = MidiArranger(
+        analysis,
+        ArrangementConfig(texture="electronic", percussion=False),
+        sample_rate=8000,
+    )
+    assert not ({"hat", "snare", "clap", "tom"} & {o.kind for o in no_percussion._onsets})
+
+
+def _bar_onsets(pattern, bar: int):
+    return [o for o in pattern if bar * 4.0 <= o.beat < (bar + 1) * 4.0]
+
+
+def test_electronic_pattern_layers_over_eight_bars() -> None:
+    analysis = analyze_midi(REFERENCE_MIDI)
+    material = loop_material(analysis)
+    pattern = electronic_pattern(material, ArrangementConfig(), bars=8)
+
+    kinds = [{o.kind for o in _bar_onsets(pattern, bar)} for bar in range(8)]
+    assert {"snare", "clap", "hat", "ebass", "punchbass", "stab", "sub"} <= kinds[0]
+    assert not ({"shaker", "arp", "openhat", "tom"} & kinds[0])
+    assert {"shaker", "arp"} <= kinds[2]
+    assert "openhat" not in kinds[2]
+    assert {"openhat", "tom"} <= kinds[4]
+
+    counts = [len(_bar_onsets(pattern, bar)) for bar in range(8)]
+    assert counts[2] > counts[0]
+    assert counts[4] > counts[2]
+    # The last bar of a phrase is a fill, not a drop in energy.
+    snares = [
+        sum(o.kind == "snare" for o in _bar_onsets(pattern, bar)) for bar in range(8)
+    ]
+    assert snares[7] > snares[6]
+    assert "kick" not in {o.kind for o in pattern}
+
+    # The conditioning render still gets a complete four-on-the-floor kick.
+    rendered = electronic_pattern(
+        material, ArrangementConfig(), bars=1, include_kick=True
+    )
+    assert sum(o.kind == "kick" for o in rendered) == 4
+
+
+def test_half_time_moves_the_backbeat_to_beat_three() -> None:
+    analysis = analyze_midi(REFERENCE_MIDI)
+    material = loop_material(analysis)
+    normal = electronic_pattern(material, ArrangementConfig(), bars=1)
+    half = electronic_pattern(material, ArrangementConfig(half_time=True), bars=1)
+
+    normal_snares = sorted(o.beat for o in normal if o.kind == "snare")
+    half_snares = sorted(o.beat for o in half if o.kind == "snare")
+    assert 1.0 in normal_snares and 3.0 in normal_snares
+    assert half_snares == [2.0]
+
+    # The slower feel doubles the hat spacing and adds a heavier lift later.
+    later = electronic_pattern(
+        material, ArrangementConfig(half_time=True), bars=6
+    )
+    assert any(o.kind == "openhat" for o in _bar_onsets(later, 4))
+
+
+def test_heartbeat_has_no_default_tick_and_organic_variants() -> None:
+    dry = HeartbeatSynth(8000, ArrangementConfig(heartbeat_subdivision=0))
+    offsets = [kind for _, kind in dry._pattern_offsets()]
+    assert offsets == ["lub", "dub"]
+    assert not any(kind == "tick" for kind in offsets)
+
+    ticked = HeartbeatSynth(8000, ArrangementConfig(heartbeat_subdivision=2))
+    assert "tick" in [kind for _, kind in ticked._pattern_offsets()]
+
+    organic = HeartbeatSynth(8000, ArrangementConfig(heartbeat_organic=0.08))
+    assert len(organic._lub_variants) == 4
+    assert not np.array_equal(organic._lub_variants[0], organic._lub_variants[1])
+
+    flat = HeartbeatSynth(8000, ArrangementConfig(heartbeat_organic=0.0))
+    assert len(flat._lub_variants) == 1
+
+    # Variation must stay deterministic for the same beat position.
+    a = HeartbeatSynth(8000, ArrangementConfig(heartbeat_organic=0.08))
+    b = HeartbeatSynth(8000, ArrangementConfig(heartbeat_organic=0.08))
+    for synth in (a, b):
+        synth.set_bpm(75.5)
+    assert np.array_equal(
+        a.render(0, 8000), b.render(0, 8000)
+    )
+
+
+def test_heartbeat_tail_is_preserved_across_blocks() -> None:
+    # Regression: rendering in 20 ms blocks must equal one large render.  The
+    # live pulse used to lose most of its decay at every block boundary, which
+    # made it thin and clicky even though the timing was correct.
+    config = ArrangementConfig(
+        heartbeat_subdivision=0,
+        heartbeat_organic=0.08,
+        heartbeat_lowpass_hz=140.0,
+        heartbeat_drive=1.20,
+        heartbeat_decay_scale=1.35,
+    )
+    sample_rate = 8000
+    frames = sample_rate * 2
+
+    one_shot = HeartbeatSynth(sample_rate, config)
+    one_shot.set_bpm(75.5)
+    expected = one_shot.render(0, frames)
+
+    blockwise = HeartbeatSynth(sample_rate, config)
+    blockwise.set_bpm(75.5)
+    chunks = [
+        blockwise.render(i, min(160, frames - i))
+        for i in range(0, frames, 160)
+    ]
+    actual = np.concatenate(chunks)
+    assert np.allclose(expected, actual, atol=1e-6)
+
+    # The decay must survive: a truncated heartbeat has far less RMS.
+    expected_rms = float(np.sqrt(np.mean(expected**2)))
+    assert expected_rms > 0.15
+    assert abs(float(np.sqrt(np.mean(actual**2))) - expected_rms) < 1e-6
+
+    # Reset drops any pending tail so a new session starts cleanly.
+    blockwise.reset()
+    assert blockwise._tail.size == 0
 
 
 def test_arranger_is_beat_locked() -> None:
@@ -131,6 +466,7 @@ def test_mixer_gains_limiter_and_reference() -> None:
         master_gain=1.0,
         reference_gain=0.0,
         ducking=0.0,
+        mrt2_filter=False,
     )
     mixer = LayerMixer(config, sample_rate=8000)
     frames = 800
@@ -156,6 +492,112 @@ def test_mixer_gains_limiter_and_reference() -> None:
     mixer.set_reference(ref)
     out = mixer.process(mrt2, np.zeros(frames), np.zeros(frames))
     assert out.shape == (frames, 2)
+
+
+def test_mixer_has_independent_unducked_percussion_bus() -> None:
+    config = MixConfig(
+        heartbeat_gain=0.0,
+        accompaniment_gain=0.0,
+        percussion_gain=0.5,
+        mrt2_gain=0.0,
+        master_gain=1.0,
+        ducking=1.0,
+        duck_percussion=1.0,
+        mrt2_filter=False,
+    )
+    mixer = LayerMixer(config, sample_rate=8000)
+    frames = 800
+    zeros = np.zeros(frames, dtype=np.float32)
+    perc = np.full(frames, 0.3, dtype=np.float32)
+    out = mixer.process(
+        np.zeros((frames, 2), dtype=np.float32),
+        zeros,
+        zeros,
+        percussion=perc,
+    )
+    # The percussion bus is loud and is not sidechained by the heartbeat.
+    assert abs(float(out[0, 0]) - 0.15) < 0.01
+
+
+def test_percussion_ducks_mrt2_but_not_itself() -> None:
+    config = MixConfig(
+        heartbeat_gain=0.0,
+        accompaniment_gain=0.0,
+        percussion_gain=0.0,
+        mrt2_gain=1.0,
+        master_gain=1.0,
+        ducking=0.0,
+        duck_percussion=1.0,
+        mrt2_filter=False,
+    )
+    frames = 8000
+    mrt2 = np.full((frames, 2), 0.3, dtype=np.float32)
+    heart = np.zeros(frames, dtype=np.float32)
+    accomp = np.zeros(frames, dtype=np.float32)
+
+    clean = LayerMixer(config, sample_rate=8000).process(mrt2, heart, accomp)
+    hit = np.zeros(frames, dtype=np.float32)
+    hit[0] = 0.6
+    ducked = LayerMixer(config, sample_rate=8000).process(
+        mrt2, heart, accomp, percussion=hit
+    )
+    assert float(np.mean(np.abs(ducked[:50]))) < 0.5 * float(
+        np.mean(np.abs(clean[:50]))
+    )
+    # The atmosphere recovers between hits.
+    assert float(ducked[-1, 0]) > 0.25
+
+
+def test_realtime_layers_route_percussion_to_its_own_bus() -> None:
+    layers = RealtimeLayers(
+        MixConfig(percussion_gain=0.85),
+        ArrangementConfig(texture="electronic", percussion=True),
+        sample_rate=8000,
+    )
+    layers.add_accompaniment(0, "snare", 38, 0.10, 0.8)
+    layers.add_accompaniment(0, "ebass", 38, 0.30, 0.8)
+    stats = layers.stats()
+    assert stats["pending_percussion_voices"] == 1
+    assert stats["pending_voices"] == 2
+    assert stats["percussion_gain"] == 0.85
+
+
+def test_layer_filter_band_limits_the_mrt2_layer() -> None:
+    sample_rate = 8000
+    filt = LayerFilter(sample_rate, highpass_hz=150.0, lowpass_hz=1200.0)
+    t = np.arange(sample_rate, dtype=np.float64) / sample_rate
+    low = np.sin(2.0 * np.pi * 40.0 * t)
+    mid = np.sin(2.0 * np.pi * 600.0 * t)
+    high = np.sin(2.0 * np.pi * 3000.0 * t)
+
+    def rms(x: np.ndarray) -> float:
+        return float(np.sqrt(np.mean(np.asarray(x, dtype=np.float64) ** 2)))
+
+    assert rms(filt.process(low[:, None])) < 0.08
+    mid_out = filt.process(mid[:, None])
+    assert rms(mid_out) > 0.5
+    assert rms(filt.process(high[:, None])) < 0.08
+
+    # Filter state is continuous across blocks: a split signal matches whole.
+    whole = LayerFilter(sample_rate, 150.0, 1200.0)
+    chunks = LayerFilter(sample_rate, 150.0, 1200.0)
+    signal = (low + mid + high)[:, None]
+    expected = whole.process(signal)
+    actual = np.concatenate(
+        [chunks.process(signal[:4000]), chunks.process(signal[4000:])], axis=0
+    )
+    assert np.allclose(expected, actual, atol=1e-5)
+
+
+def test_mixer_band_limits_mrt2_by_default() -> None:
+    mixer = LayerMixer(MixConfig(), sample_rate=8000)
+    assert mixer.mrt2_filter is not None
+    # A DC input is removed by the high-pass; the heartbeat still passes.
+    frames = 800
+    mrt2 = np.full((frames, 2), 0.3, dtype=np.float32)
+    heart = np.zeros(frames, dtype=np.float32)
+    out = mixer.process(mrt2, heart, np.zeros(frames, dtype=np.float32))
+    assert abs(float(out[-1, 0])) < 0.01
 
 
 def test_smoothed_gain_approaches_target() -> None:

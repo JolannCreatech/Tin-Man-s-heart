@@ -25,7 +25,7 @@ import numpy as np
 from scipy.signal import resample_poly
 
 from diastole import config as cfg
-from diastole.config import ReferenceConfig
+from diastole.config import ArrangementConfig, ReferenceConfig
 from diastole.music.pitch import PitchProfile
 
 
@@ -101,7 +101,13 @@ class ReferenceMusic:
         self.prefill_compute_seconds = 0.0
         if self.config.conditioning_source == "midi":
             identity = _file_identity(Path(self.config.midi_path))
-            identity += f":render={self.config.midi_render_seconds}"
+            identity += (
+                f":render={self.config.midi_render_seconds}"
+                f":texture={self.config.midi_render_texture}"
+                f":percussion={int(self.config.midi_render_percussion)}"
+                f":half_time={int(self.config.midi_render_half_time)}"
+                f":version={cfg.MIDI_RENDER_VERSION}"
+            )
         else:
             identity = _file_identity(Path(self.config.audio_path))
         self._identity = identity
@@ -153,6 +159,11 @@ class ReferenceMusic:
                 self._analysis,
                 seconds=float(self.config.midi_render_seconds),
                 sample_rate=cfg.SAMPLE_RATE,
+                config=ArrangementConfig(
+                    texture=self.config.midi_render_texture,
+                    percussion=bool(self.config.midi_render_percussion),
+                    half_time=bool(self.config.midi_render_half_time),
+                ),
                 directory=self.config.midi_render_cache,
                 progress=None,
             )
@@ -436,6 +447,9 @@ class ReferenceMusic:
             "style_clip_seconds": self.config.style_clip_seconds,
             "style_hop_seconds": self.config.style_hop_seconds,
             "conditioning_source": self.config.conditioning_source,
+            "midi_render_texture": self.config.midi_render_texture,
+            "midi_render_percussion": bool(self.config.midi_render_percussion),
+            "midi_render_half_time": bool(self.config.midi_render_half_time),
             "style_mode": self.config.style_mode,
             "text_style": self.config.text_style,
             "text_style_blend": self.config.text_style_blend,

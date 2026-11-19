@@ -10,6 +10,7 @@ htmlcov/
 .ruff_cache/
 
 # Generated / local assets
+dist/
 assets/magenta-rt-v2/resources
 assets/magenta-rt-v2/models
 .cache/
@@ -18,3 +19,7 @@ outputs/
 
 # OS
 .DS_Store
+
+# Local agent notes (kept on disk, not versioned)
+IMPLEMENTATION_LOG.md
+MIDI_ANALYSIS.md
