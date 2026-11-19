@@ -39,6 +39,12 @@ from diastole.music.adapter import FrameAdapter
 from diastole.music.arranger import MidiArranger
 from diastole.music.midi_analysis import analyze_midi
 from diastole.music.reference import ReferenceMusic
+from diastole.music.styles import (
+    STYLE_BY_KEY,
+    STYLE_PRESETS,
+    StylePreset,
+    style_for_prompt,
+)
 from diastole.music.timeline import MusicalTimeline, TimelineScheduler
 from diastole.sensors.base import HeartRateSensor, PhysiologicalSample
 from diastole.sensors.simulated import SimulatedHeartRateSensor
@@ -246,6 +252,9 @@ class Pipeline:
         self._audio_time = 0.0
         self._frames = 0
         self._style_prepared = False
+        self._active_style: StylePreset | None = style_for_prompt(
+            self.config.reference.text_style
+        )
         self._prefill_used = False
         self._prefill_seconds = 0.0
         self._prefill_load_seconds = 0.0
@@ -294,6 +303,7 @@ class Pipeline:
                 self.reference.prepare_style_tokens(progress=self.progress)
                 self._style_prepared = True
                 self.progress(f"Reference style windows: {len(self.reference.style_tokens)}")
+                self._prewarm_style_caches()
             except Exception as exc:
                 self._reference_error = f"{type(exc).__name__}: {exc}"
                 self.progress(f"Reference style unavailable, using masked style: {exc}")
@@ -318,6 +328,55 @@ class Pipeline:
                 self.progress("Prefill state installed; generation will continue the excerpt.")
             except Exception as exc:
                 self.progress(f"Prefill unavailable, starting cold: {type(exc).__name__}: {exc}")
+
+    def _prewarm_style_caches(self) -> None:
+        """Prepare all eight pad styles once, sharing one MusicCoCa model load.
+
+        A pad click then only swaps already-computed token arrays, so switching
+        style never stalls the generation thread.  Failure here is non-fatal:
+        the active style keeps its already-prepared tokens.
+        """
+
+        original = self.reference.config.text_style
+        if not (
+            self.use_reference
+            and self._style_prepared
+            and self.config.reference.conditioning_source == "midi"
+            and self.config.reference.text_style_blend > 0
+        ):
+            return
+        model = None
+        audio_embeddings = None
+        try:
+            from magenta_rt.musiccoca import MusicCoCa
+
+            model = MusicCoCa()
+            audio_embeddings = self.reference.audio_style_embeddings(
+                model, progress=self.progress
+            )
+        except Exception as exc:
+            self.progress(f"Style pad pre-warm unavailable: {type(exc).__name__}: {exc}")
+            return
+
+        try:
+            for preset in STYLE_PRESETS:
+                if preset.prompt == original:
+                    continue
+                self.progress(f"Caching style pad: {preset.label}")
+                self.reference.set_text_style(preset.prompt)
+                self.reference.prepare_style_tokens(
+                    progress=self.progress,
+                    model=model,
+                    audio_embeddings=audio_embeddings,
+                )
+        except Exception as exc:
+            self.progress(f"Style pad pre-warm stopped: {type(exc).__name__}: {exc}")
+        finally:
+            # Always leave the reference on the style that is actually active.
+            try:
+                self.reference.activate_style(original, progress=self.progress)
+            except Exception as exc:
+                self.progress(f"Could not restore active style: {exc}")
 
     def start(self) -> None:
         with self._lock:
@@ -488,6 +547,60 @@ class Pipeline:
         if hasattr(self.sensor, "set_scenario"):
             self.sensor.set_scenario(scenario)  # type: ignore[attr-defined]
 
+    def set_style(self, key: str) -> None:
+        """Switch the live style pad (safe to call from the GUI thread).
+
+        The text prompt feeds MusicCoCa on the next frame; the mix flavour also
+        changes the deterministic layers, so the switch is audible even when
+        the reference model is disabled.
+        """
+
+        name = str(key).strip().lower()
+        preset = STYLE_BY_KEY.get(name)
+        if preset is None:
+            preset = next(
+                (p for p in STYLE_PRESETS if p.label.lower() == name), None
+            )
+        if preset is None:
+            raise ValueError(f"Unknown style: {key!r}")
+
+        with self._lock:
+            self._active_style = preset
+            self.config = dataclasses.replace(
+                self.config,
+                reference=dataclasses.replace(
+                    self.config.reference, text_style=preset.prompt
+                ),
+                mix=dataclasses.replace(
+                    self.config.mix,
+                    percussion_gain=preset.percussion_gain,
+                    accompaniment_gain=preset.accompaniment_gain,
+                    mrt2_gain=preset.mrt2_gain,
+                ),
+            )
+
+        text_conditioning = (
+            self.config.reference.conditioning_source == "midi"
+            and self.config.reference.text_style_blend > 0
+        )
+        if self._style_prepared and text_conditioning:
+            try:
+                self.reference.activate_style(preset.prompt, progress=self.progress)
+            except Exception as exc:
+                self._reference_error = f"style switch failed: {type(exc).__name__}: {exc}"
+                self.progress(self._reference_error)
+        else:
+            # No text conditioning, or the session has not prepared tokens yet:
+            # the prompt is stored and picked up on the next prepare() instead.
+            self.reference.set_text_style(preset.prompt)
+
+        layers = self.layers
+        if layers is not None:
+            layers.mix_config = self.config.mix
+            layers.mixer.gain_percussion.set(preset.percussion_gain)
+            layers.mixer.gain_accomp.set(preset.accompaniment_gain)
+            layers.mixer.gain_mrt2.set(preset.mrt2_gain)
+
     def set_temperature(self, temperature: float) -> None:
         """Change the MRT2 sampling temperature for subsequent frames."""
 
@@ -530,6 +643,12 @@ class Pipeline:
                 "reference_error": self._reference_error,
                 "sensor_status": self.sensor.status.value,
                 "mode": self.mode,
+                "style": (
+                    self._active_style.label
+                    if self._active_style is not None
+                    else self.config.reference.text_style
+                ),
+                "style_prompt": self.config.reference.text_style,
                 "temperature": self.config.engine.temperature,
                 "master_gain": self.config.mix.master_gain,
                 "manual_bpm": getattr(self.sensor, "manual_bpm", None),
@@ -743,6 +862,10 @@ class Pipeline:
                 "audio_seconds": _round(self._audio_time, 3),
                 "frames": self._frames,
                 "mock": self.mock,
+                "style": (
+                    self._active_style.label if self._active_style is not None else None
+                ),
+                "style_prompt": self.config.reference.text_style,
             },
             "config": config_dict,
             "engine": self.engine.info(),

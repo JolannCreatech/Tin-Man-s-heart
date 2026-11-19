@@ -79,18 +79,28 @@ uv run diastole run --no-gui                # force the terminal dashboard
 ### Fullscreen Qt console
 
 `--gui` (the default in an interactive terminal) replaces the rich terminal
-dashboard with `src/diastole/ui/`: a fullscreen window with an audio-reactive
-spectrum analyser (64 FFT bands), a BPM slider (30–220), an `AUTO`
-toggle that releases the manual BPM back to the sensor, a model-temperature
-slider, a master-gain slider, a scenario selector, and panels showing every
-metric from the old dashboard plus engine and session details. The scope is fed
-by `AudioMonitor`, which taps the final mixed block in the playback thread —
-waveform, FFT spectrum and L/R phase are real measurements, not a canned
-animation. The controls call `Pipeline.set_manual_bpm()`,
-`set_temperature()`, `set_master_gain()` and `set_scenario()` directly while the
-session runs. The session starts automatically on launch (the scope shows an
+dashboard with `src/diastole/ui/`: a fullscreen window laid out as a
+**performance pad** on the left, a narrower audio-reactive **spectrum analyser**
+(64 FFT bands) in the centre, and the control deck on the right, with every
+metric from the old dashboard below. The BPM slider (30–220), `AUTO` toggle,
+model-temperature slider, master-gain slider and scenario selector all act on
+the running session. The spectrum is fed by `AudioMonitor`, which taps the final
+mixed block in the playback thread — the FFT bands and level meters are real
+measurements, not a canned animation.
+
+The eight pads are `Techno`, `Acoustic`, `Rock`, `RnB`, `Pop`, `Hip hop`, `Jazz`
+and `Metal`. Clicking one (or pressing `1`–`8`) calls `Pipeline.set_style()`,
+which swaps the MusicCoCa text prompt used to condition the next frames and
+applies a matching layer-gain flavour. All eight token caches are prepared at
+startup with a single MusicCoCa model load, so switching is immediate and never
+runs inference on the GUI thread. Pads also work with `--no-reference`, where
+the mix flavour still changes the sound. `--style rock` selects the matching pad
+on launch. The controls call `Pipeline.set_manual_bpm()`, `set_temperature()`,
+`set_master_gain()`, `set_scenario()` and `set_style()` directly while the
+session runs. The session starts automatically on launch (the spectrum shows an
 animated standby sweep until the first audio block arrives), so it never opens
-on a dead-looking display. Shortcuts: `Space` start/stop, `F` fullscreen, `Q` quit.
+on a dead-looking display. Shortcuts: `1`–`8` style pads, `Space` start/stop,
+`F` fullscreen, `Q` quit.
 
 Qt snapshots are delivered with PyQt signals from a worker thread; the GUI
 thread never runs inference. Closing the window stops the pipeline cleanly and

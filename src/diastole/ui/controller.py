@@ -31,12 +31,14 @@ class SessionController(QObject):
         sensor: HeartRateSensor | None = None,
         mock: bool = False,
         use_reference: bool = True,
+        style: str | None = None,
     ) -> None:
         super().__init__()
         self.config = config
         self._sensor = sensor
         self._mock = bool(mock)
         self._use_reference = bool(use_reference)
+        self._style: str | None = style
         self._pipeline: Pipeline | None = None
         self._thread: threading.Thread | None = None
         self._messages: list[str] = []
@@ -77,6 +79,11 @@ class SessionController(QObject):
         except Exception as exc:  # surfaced to the UI, not to the terminal
             self.sessionFailed.emit(f"{type(exc).__name__}: {exc}")
             return
+        if self._style is not None:
+            try:
+                self._pipeline.set_style(self._style)
+            except Exception as exc:
+                self.log(f"Style not applied: {exc}")
         self._thread = threading.Thread(
             target=self._run, name="diastole-gui-session", daemon=True
         )
@@ -140,6 +147,14 @@ class SessionController(QObject):
     def set_scenario(self, scenario: str) -> None:
         if self._pipeline is not None:
             self._pipeline.set_scenario(str(scenario))
+
+    @pyqtSlot(str)
+    def set_style(self, style: str) -> None:
+        """Remember the pad choice and apply it to the current/next session."""
+
+        self._style = str(style)
+        if self._pipeline is not None:
+            self._pipeline.set_style(self._style)
 
     @pyqtSlot(float)
     def set_temperature(self, temperature: float) -> None:

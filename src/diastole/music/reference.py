@@ -15,9 +15,11 @@ The raw recording is never mixed into the output.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import math
+import threading
 import time
 from pathlib import Path
 
@@ -86,6 +88,9 @@ class ReferenceMusic:
 
     def __init__(self, config: ReferenceConfig | None = None) -> None:
         self.config = config or ReferenceConfig()
+        # A pad click swaps the conditioning tokens while the generation thread
+        # may be reading them; keep the swap and the reads mutually exclusive.
+        self._style_lock = threading.RLock()
         self._audio: np.ndarray | None = None
         self._audio_sr: int = cfg.SAMPLE_RATE
         self._style_tokens: np.ndarray | None = None
@@ -111,14 +116,7 @@ class ReferenceMusic:
         else:
             identity = _file_identity(Path(self.config.audio_path))
         self._identity = identity
-        self._style_digest = _digest(
-            self._identity,
-            self.config.style_clip_seconds,
-            self.config.style_hop_seconds,
-            self.config.style_mode,
-            self.config.text_style if self.config.conditioning_source == "midi" else "",
-            self.config.text_style_blend,
-        )
+        self._style_digest = self._compute_style_digest()
         self._prefill_digest = _digest(
             self._identity,
             self.config.prefill_excerpt_start,
@@ -126,6 +124,44 @@ class ReferenceMusic:
             self.config.prefill_normalize_peak,
         )
         Path(self.config.cache_dir).mkdir(parents=True, exist_ok=True)
+
+    def _compute_style_digest(self) -> str:
+        """Cache key for the current style prompt (same inputs as at startup)."""
+
+        return _digest(
+            self._identity,
+            self.config.style_clip_seconds,
+            self.config.style_hop_seconds,
+            self.config.style_mode,
+            self.config.text_style if self.config.conditioning_source == "midi" else "",
+            self.config.text_style_blend,
+        )
+
+    def set_text_style(self, text: str) -> None:
+        """Point the reference at a new MusicCoCa prompt (no model work).
+
+        The cached tokens are dropped so the next :meth:`prepare_style_tokens`
+        loads (or builds) the cache for the new digest.  Callers that need the
+        tokens immediately should use :meth:`activate_style`.
+        """
+
+        with self._style_lock:
+            self.config = dataclasses.replace(self.config, text_style=str(text))
+            self._style_digest = self._compute_style_digest()
+            self._style_tokens = None
+            self._style_starts = None
+
+    def activate_style(
+        self, text: str, progress: callable | None = None
+    ) -> np.ndarray:
+        """Atomically swap in the tokens for ``text`` and publish them."""
+
+        with self._style_lock:
+            self.config = dataclasses.replace(self.config, text_style=str(text))
+            self._style_digest = self._compute_style_digest()
+            self._style_tokens = None
+            self._style_starts = None
+            return self.prepare_style_tokens(progress=progress)
 
     def set_analysis(self, analysis) -> None:
         """Share the pipeline's MIDI analysis with the reference loader."""
@@ -191,43 +227,73 @@ class ReferenceMusic:
 
     @property
     def style_tokens(self) -> np.ndarray:
-        if self._style_tokens is None:
-            self.prepare_style_tokens()
-        assert self._style_tokens is not None
-        return self._style_tokens
-
-    def prepare_style_tokens(
-        self, force: bool = False, progress: callable | None = None
-    ) -> np.ndarray:
-        path = self.style_cache_path
-        if path.exists() and not force:
-            data = np.load(path)
-            self._style_tokens = data["tokens"].astype(np.int32)
-            self._style_starts = data["starts"].astype(np.float64)
+        with self._style_lock:
+            if self._style_tokens is None:
+                self.prepare_style_tokens()
+            assert self._style_tokens is not None
             return self._style_tokens
 
-        if progress:
-            progress("Embedding reference audio with MusicCoCa (first run only)...")
-        return self._embed_style_tokens(progress=progress)
+    def prepare_style_tokens(
+        self,
+        force: bool = False,
+        progress: callable | None = None,
+        *,
+        model: object | None = None,
+        audio_embeddings: np.ndarray | None = None,
+    ) -> np.ndarray:
+        with self._style_lock:
+            path = self.style_cache_path
+            if path.exists() and not force:
+                data = np.load(path)
+                self._style_tokens = data["tokens"].astype(np.int32)
+                self._style_starts = data["starts"].astype(np.float64)
+                return self._style_tokens
 
-    def _embed_style_tokens(self, progress: callable | None = None) -> np.ndarray:
+            if progress and audio_embeddings is None:
+                progress("Embedding reference audio with MusicCoCa (first run only)...")
+            return self._embed_style_tokens(
+                progress=progress, model=model, audio_embeddings=audio_embeddings
+            )
+
+    def audio_style_embeddings(
+        self, model: object, progress: callable | None = None
+    ) -> np.ndarray:
+        """Embed the reference windows once, shared by every style prompt."""
+
         from magenta_rt import audio as maudio
-        from magenta_rt.musiccoca import MusicCoCa
 
-        if progress:
-            progress("Loading MusicCoCa...")
-        model = MusicCoCa()
         wave = maudio.Waveform(self.audio, self.sample_rate)
         if progress:
             progress("Embedding reference windows...")
-        embeddings = model.embed(
-            wave,
-            pool_across_time=False,
-            hop_length=float(self.config.style_hop_seconds),
+        embeddings = np.asarray(
+            model.embed(
+                wave,
+                pool_across_time=False,
+                hop_length=float(self.config.style_hop_seconds),
+            ),
+            dtype=np.float64,
         )
-        embeddings = np.asarray(embeddings, dtype=np.float64)
         if embeddings.ndim == 2:
             embeddings = embeddings[np.newaxis, ...]
+        return embeddings
+
+    def _embed_style_tokens(
+        self,
+        progress: callable | None = None,
+        *,
+        model: object | None = None,
+        audio_embeddings: np.ndarray | None = None,
+    ) -> np.ndarray:
+        from magenta_rt.musiccoca import MusicCoCa
+
+        if model is None:
+            if progress:
+                progress("Loading MusicCoCa...")
+            model = MusicCoCa()
+        embeddings = audio_embeddings
+        if embeddings is None:
+            embeddings = self.audio_style_embeddings(model, progress)
+        embeddings = np.asarray(embeddings, dtype=np.float64)
 
         blend = float(min(1.0, max(0.0, self.config.text_style_blend)))
         if self.config.conditioning_source == "midi" and blend > 0 and self.config.text_style:

@@ -88,6 +88,32 @@ def test_missing_reference_cache_falls_back(tmp_path) -> None:
     assert ref.style_tokens_for_session(0.0) == [-1] * 12
 
 
+def test_style_switch_changes_cache_key_and_activates(tmp_path) -> None:
+    """A pad switch must repoint the cache and publish the new tokens atomically."""
+
+    import dataclasses
+
+    config = dataclasses.replace(
+        _make_reference(tmp_path),
+        conditioning_source="midi",
+        style_mode="fixed",
+    )
+    ref = ReferenceMusic(config)
+    original_path = ref.style_cache_path
+    ref.set_text_style("acoustic guitar")
+    assert ref.style_cache_path != original_path
+    assert ref._style_tokens is None
+    assert ref.config.text_style == "acoustic guitar"
+
+    # Synthetic cache: the test never loads MusicCoCa.
+    tokens = np.arange(4 * 12, dtype=np.int32).reshape(4, 12)
+    starts = np.array([0.0, 0.5, 1.0, 1.5])
+    np.savez(ref.style_cache_path, tokens=tokens, starts=starts)
+    assert np.array_equal(ref.activate_style("acoustic guitar"), tokens)
+    assert np.array_equal(ref.style_tokens, tokens)
+    assert np.allclose(ref._style_starts, starts)
+
+
 def test_render_texture_changes_conditioning_identity(tmp_path) -> None:
     import dataclasses
 

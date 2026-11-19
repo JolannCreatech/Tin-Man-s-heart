@@ -8,10 +8,13 @@ import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import numpy as np  # noqa: E402
 import pytest  # noqa: E402
+from PyQt5.QtCore import QPoint  # noqa: E402
 from PyQt5.QtWidgets import QApplication  # noqa: E402
 
 from diastole.config import ArrangementConfig, AudioConfig, RuntimeConfig  # noqa: E402
+from diastole.music.styles import STYLE_BY_KEY  # noqa: E402
 from diastole.runtime.pipeline import Pipeline  # noqa: E402
 from diastole.sensors.base import StaticSensor  # noqa: E402
 from diastole.ui import MainWindow, ScopeWidget  # noqa: E402
@@ -55,6 +58,91 @@ def test_pipeline_live_controls(tmp_path) -> None:
     assert pipeline.layers.mixer.gain_master.target == pytest.approx(0.42)
     with pytest.raises(ValueError, match="Temperature"):
         pipeline.set_temperature(9.0)
+
+
+def test_pipeline_live_style_switch(tmp_path) -> None:
+    pipeline = Pipeline(
+        _config(),
+        mock=True,
+        use_reference=False,
+        sensor=StaticSensor(70),
+        output_dir=tmp_path,
+    )
+    preset = STYLE_BY_KEY["metal"]
+    pipeline.set_style("metal")
+    snap = pipeline.snapshot()
+    assert snap["style"] == "Metal"
+    assert snap["style_prompt"] == preset.prompt
+    assert pipeline.config.reference.text_style == preset.prompt
+    assert pipeline.config.mix.percussion_gain == pytest.approx(preset.percussion_gain)
+    assert pipeline.layers is not None
+    assert pipeline.layers.mixer.gain_percussion.target == pytest.approx(
+        preset.percussion_gain
+    )
+    with pytest.raises(ValueError, match="Unknown style"):
+        pipeline.set_style("disco")
+
+
+def test_style_switch_replaces_generation_tokens(tmp_path) -> None:
+    """The next generated frame must see the newly activated style tokens."""
+
+    from diastole import config as cfg
+
+    pipeline = Pipeline(
+        _config(),
+        mock=True,
+        use_reference=False,
+        sensor=StaticSensor(70),
+        output_dir=tmp_path,
+    )
+    pipeline._style_prepared = True
+    seen: list[str] = []
+
+    def fake_activate(text: str, progress: object = None) -> np.ndarray:
+        seen.append(text)
+        pipeline.reference._style_tokens = np.full(
+            (2, cfg.STYLE_TOKEN_COUNT), len(seen), dtype=np.int32
+        )
+        pipeline.reference._style_starts = np.array([0.0, 5.0])
+        return pipeline.reference._style_tokens
+
+    pipeline.reference.activate_style = fake_activate  # type: ignore[assignment]
+    pipeline.set_style("techno")
+    assert pipeline._style_tokens(0.0) == [1] * cfg.STYLE_TOKEN_COUNT
+    pipeline.set_style("jazz")
+    assert pipeline._style_tokens(0.0) == [2] * cfg.STYLE_TOKEN_COUNT
+    assert seen == [STYLE_BY_KEY["techno"].prompt, STYLE_BY_KEY["jazz"].prompt]
+
+
+def test_style_pads_are_left_of_the_spectrum_and_switch_the_pipeline(
+    qt_app: QApplication,
+) -> None:
+    window = MainWindow(
+        _config(), sensor=StaticSensor(70), mock=True, use_reference=False
+    )
+    labels = [button.text() for button in window.style_buttons.values()]
+    assert labels == [
+        "Techno",
+        "Acoustic",
+        "Rock",
+        "RnB",
+        "Pop",
+        "Hip hop",
+        "Jazz",
+        "Metal",
+    ]
+    window.resize(1600, 950)
+    window.show()
+    _pump(qt_app, 0.05)
+    pad_x = window.style_buttons["techno"].mapTo(window, QPoint(0, 0)).x()
+    scope_x = window.scope.mapTo(window, QPoint(0, 0)).x()
+    assert pad_x < scope_x, "the pads must sit to the left of the spectrum"
+
+    window.style_buttons["jazz"].click()
+    assert window.controller._style == "jazz"
+    assert window._values["style"].text() == "Jazz"
+    assert [key for key, b in window.style_buttons.items() if b.isChecked()] == ["jazz"]
+    window.close()
 
 
 def test_window_builds_fullscreen(qt_app: QApplication) -> None:
@@ -164,4 +252,9 @@ def test_gui_session_streams_snapshots_and_controls(
     assert pipeline.sensor.manual_bpm == pytest.approx(140.0)
     assert pipeline.config.engine.temperature == pytest.approx(1.65)
     assert pipeline.config.mix.master_gain == pytest.approx(0.37)
+
+    window.style_buttons["rock"].click()
+    _pump(qt_app, 0.05)
+    assert pipeline.config.reference.text_style == STYLE_BY_KEY["rock"].prompt
+    assert window._values["style"].text() == "Rock"
     window.close()

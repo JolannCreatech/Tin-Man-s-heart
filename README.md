@@ -88,10 +88,16 @@ The console opens fullscreen and is the normal way to drive `run`. The session
 animated standby sweep is shown while the model loads). `START SESSION` /
 `Space` restarts it after a stop.
 
-- **Spectrum** (top-left): a 64-band real-time FFT analyser with a CRT grid and
-  gradient bars. It reads the final mixed block after the heartbeat,
+- **Performance pad** (left): eight large, titled pads — Techno, Acoustic,
+  Rock, RnB, Pop, Hip hop, Jazz and Metal. Click one (or press `1`–`8`) to change
+  the style actually being played: the pad swaps the MusicCoCa style prompt used
+  for the next generated frames and applies a matching mix flavour, so the
+  change is audible even with `--no-reference`. The selected pad lights up and
+  the `STYLE` readout follows it.
+- **Spectrum** (centre): a narrower 64-band real-time FFT analyser with a CRT
+  grid and gradient bars. It reads the final mixed block after the heartbeat,
   accompaniment and limiter, so what you see is what you hear.
-- **Control deck** (top-right): a big BPM readout, a **manual BPM slider**
+- **Control deck** (right): a big BPM readout, a **manual BPM slider**
   (30–220), an `AUTO` checkbox to hand control back to the sensor, a
   **model-temperature slider**, a master-gain slider and a scenario selector.
   Moving the BPM slider automatically disables `AUTO`.

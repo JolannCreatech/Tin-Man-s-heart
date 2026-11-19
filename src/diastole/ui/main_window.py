@@ -22,6 +22,7 @@ from PyQt5.QtWidgets import (
 )
 
 from diastole.config import RuntimeConfig
+from diastole.music.styles import STYLE_BY_KEY, STYLE_PRESETS, style_for_prompt
 from diastole.sensors.base import HeartRateSensor
 from diastole.sensors.simulated import SCENARIOS
 
@@ -34,7 +35,10 @@ PINK = "#FF4FD8"
 AMBER = "#FFB84D"
 VIOLET = "#8C7CFF"
 RED = "#FF5E7E"
+MINT = "#5FD0A0"
+ORANGE = "#FF9E64"
 MUTED = "#7E9BB8"
+PAD_ACCENTS = (CYAN, LIME, PINK, AMBER, VIOLET, MINT, ORANGE, RED)
 
 
 def _panel(title: str, accent: str) -> QGroupBox:
@@ -123,10 +127,20 @@ class MainWindow(QMainWindow):
         self._bar_values: dict[str, QLabel] = {}
         self._updating_sliders = False
         self._connection = connection
-        self.controller = SessionController(
-            config, sensor=sensor, mock=mock, use_reference=use_reference
+        initial_style = style_for_prompt(style)
+        self._active_style_key = initial_style.key if initial_style else None
+        self._style_label = (
+            initial_style.label
+            if initial_style
+            else ("built-in dark-minor" if not style else style)
         )
-        self._style_label = "built-in dark-minor" if not style else style
+        self.controller = SessionController(
+            config,
+            sensor=sensor,
+            mock=mock,
+            use_reference=use_reference,
+            style=self._active_style_key,
+        )
 
         self._build_ui()
         self._wire()
@@ -142,24 +156,77 @@ class MainWindow(QMainWindow):
         root.addLayout(self._build_header())
 
         grid = QGridLayout()
-        grid.setColumnStretch(0, 3)
-        grid.setColumnStretch(1, 3)
-        grid.setColumnStretch(2, 3)
+        grid.setColumnStretch(0, 4)
+        grid.setColumnStretch(1, 5)
+        grid.setColumnStretch(2, 4)
         grid.setRowStretch(0, 3)
         grid.setRowStretch(1, 2)
 
+        # Performance pads on the left, a narrower spectrum in the centre.
+        grid.addWidget(self._build_style_pad(), 0, 0)
         scope_panel = _panel("SPECTRUM // REAL-TIME AUDIO", CYAN)
         scope_layout = QVBoxLayout(scope_panel)
         scope_layout.setContentsMargins(6, 6, 6, 4)
         scope_layout.addLayout(self._build_scope_status())
         self.scope = ScopeWidget()
         scope_layout.addWidget(self.scope, 1)
-        grid.addWidget(scope_panel, 0, 0, 1, 2)
+        grid.addWidget(scope_panel, 0, 1)
         grid.addWidget(self._build_controls(), 0, 2)
         grid.addWidget(self._build_heart_panel(), 1, 0)
         grid.addWidget(self._build_music_panel(), 1, 1)
         grid.addWidget(self._build_engine_panel(), 1, 2)
         root.addLayout(grid, 1)
+
+    def _build_style_pad(self) -> QGroupBox:
+        """Eight checkable pads, one per MusicCoCa style prompt."""
+
+        panel = _panel("PERFORMANCE PAD // STYLE", VIOLET)
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(6, 6, 6, 4)
+        layout.setSpacing(6)
+
+        self.style_status = QLabel(f"ACTIVE  //  {self._style_label.upper()}")
+        self.style_status.setStyleSheet(
+            f"color: {VIOLET}; font-size: 11px; font-weight: bold; letter-spacing: 1px;"
+        )
+        layout.addWidget(self.style_status)
+
+        pads = QGridLayout()
+        pads.setSpacing(6)
+        self.style_buttons: dict[str, QPushButton] = {}
+        for index, (preset, accent) in enumerate(zip(STYLE_PRESETS, PAD_ACCENTS)):
+            button = QPushButton(preset.label)
+            button.setObjectName("style_pad")
+            button.setCheckable(True)
+            button.setChecked(preset.key == self._active_style_key)
+            button.setMinimumHeight(74)
+            button.setStyleSheet(
+                f"QPushButton#style_pad {{ background: #101F34; color: #D9E8F7; "
+                f"border: 1px solid {accent}66; border-radius: 8px; "
+                "font-size: 15px; font-weight: bold; }"
+                f"QPushButton#style_pad:hover {{ border: 2px solid {accent}; }}"
+                f"QPushButton#style_pad:checked {{ background: {accent}; "
+                f"color: #07101C; border: 1px solid {accent}; }}"
+            )
+            button.clicked.connect(
+                lambda _checked, key=preset.key: self._on_style_pad(key)
+            )
+            self.style_buttons[preset.key] = button
+            pads.addWidget(button, index // 2, index % 2)
+        layout.addLayout(pads, 1)
+        return panel
+
+    def _on_style_pad(self, key: str) -> None:
+        """Highlight one pad and push its prompt to the running pipeline."""
+
+        for name, button in self.style_buttons.items():
+            button.setChecked(name == key)
+        preset = STYLE_BY_KEY[key]
+        self._active_style_key = key
+        self._style_label = preset.label
+        self.style_status.setText(f"ACTIVE  //  {preset.label.upper()}")
+        self._values["style"].setText(preset.label)
+        self.controller.set_style(key)
 
     def _build_scope_status(self) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -427,6 +494,14 @@ class MainWindow(QMainWindow):
         self.fullscreen_shortcut.activated.connect(self._toggle_fullscreen)
         self.quit_shortcut = QShortcut(QKeySequence("Q"), self)
         self.quit_shortcut.activated.connect(self.close)
+        # 1-8 fire the pads like a small performance controller.
+        self._style_shortcuts: list[QShortcut] = []
+        for number, key in enumerate(STYLE_BY_KEY, start=1):
+            shortcut = QShortcut(QKeySequence(str(number)), self)
+            shortcut.activated.connect(
+                lambda _checked=False, pad=key: self._on_style_pad(pad)
+            )
+            self._style_shortcuts.append(shortcut)
         self._refresh_static()
 
     def _refresh_static(self) -> None:
@@ -510,6 +585,8 @@ class MainWindow(QMainWindow):
         self._values["volume"].setText(
             f"{round(snap.get('master_gain', self.volume_slider.value() / 100) * 100)}%"
         )
+        if self._active_style_key is not None:
+            self._values["style"].setText(str(snap.get("style", self._style_label)))
 
         self._set_bar("arousal", latest.get("arousal", 0.0))
         self._set_bar("density", latest.get("density", 0.0))
