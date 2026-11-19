@@ -79,11 +79,14 @@ uv run diastole run --no-gui                # force the terminal dashboard
 ### Fullscreen Qt console
 
 `--gui` (the default in an interactive terminal) replaces the rich terminal
-dashboard with `src/diastole/ui/`: a fullscreen window with a six-trace CRT-style
-scope, a BPM slider (30–220), an `AUTO` toggle that releases the manual BPM back
-to the sensor, a model-temperature slider, a master-gain slider, a scenario
-selector, and panels showing every metric from the old dashboard plus engine and
-session details. The controls call `Pipeline.set_manual_bpm()`,
+dashboard with `src/diastole/ui/`: a fullscreen window with an audio-reactive
+scope (modes `WAVE`, `SPECTRUM`, `PHASE`, `ALL`), a BPM slider (30–220), an `AUTO`
+toggle that releases the manual BPM back to the sensor, a model-temperature
+slider, a master-gain slider, a scenario selector, and panels showing every
+metric from the old dashboard plus engine and session details. The scope is fed
+by `AudioMonitor`, which taps the final mixed block in the playback thread —
+waveform, FFT spectrum and L/R phase are real measurements, not a canned
+animation. The controls call `Pipeline.set_manual_bpm()`,
 `set_temperature()`, `set_master_gain()` and `set_scenario()` directly while the
 session runs. Shortcuts: `Space` start/stop, `F` fullscreen, `Q` quit.
 

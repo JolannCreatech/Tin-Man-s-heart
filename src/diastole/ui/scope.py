@@ -1,129 +1,246 @@
-"""A small CRT-inspired multitrace scope for the live console."""
+"""Music-driven oscilloscope / spectrum / phase visualizer.
+
+The data comes from :class:`diastole.audio.monitor.AudioMonitor`, which taps the
+final mixed block in the playback thread.  Nothing here is a fake animation:
+the lines move with the audio actually being played and recorded.
+"""
 
 from __future__ import annotations
 
-from collections import deque
-
 from PyQt5.QtCore import QPointF, QRectF, Qt
-from PyQt5.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
+from PyQt5.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPolygonF,
+)
 from PyQt5.QtWidgets import QWidget
 
-# (snapshot key, colour, minimum, maximum, legend)
-TRACES: tuple[tuple[str, str, float, float, str], ...] = (
-    ("bpm", "#B6FF3C", 40.0, 200.0, "BPM"),
-    ("tempo", "#38E8FF", 40.0, 200.0, "TEMPO"),
-    ("arousal", "#FF5E7E", 0.0, 1.0, "AROUSAL"),
-    ("density", "#FF4FD8", 0.0, 1.0, "DENSITY"),
-    ("note_activity", "#FFB84D", 0.0, 1.0, "NOTES"),
-    ("intensity", "#8C7CFF", 0.0, 1.0, "DRUMS"),
-)
+MODES = ("WAVE", "SPECTRUM", "PHASE", "ALL")
+CYAN = QColor("#38E8FF")
+PINK = QColor("#FF4FD8")
+LIME = QColor("#B6FF3C")
+AMBER = QColor("#FFB84D")
+VIOLET = QColor("#8C7CFF")
+
+
+def _with_alpha(color: QColor, alpha: int) -> QColor:
+    faded = QColor(color)
+    faded.setAlpha(alpha)
+    return faded
 
 
 class ScopeWidget(QWidget):
-    """Rolling, glowy line plot fed by ``latest`` frames from the snapshot."""
+    """Rolling stereo waveform, spectrum bars and Lissajous phase display."""
 
-    def __init__(self, parent: QWidget | None = None, capacity: int = 180) -> None:
+    def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._capacity = int(capacity)
-        self._history: dict[str, deque[float]] = {
-            key: deque(maxlen=self._capacity) for key, *_ in TRACES
-        }
-        self._frames = 0
+        self._mode = "ALL"
+        self._gain = 1.0
+        self._viz: dict = {}
         self.setMinimumHeight(220)
         self.setAttribute(Qt.WA_OpaquePaintEvent, True)
 
-    def push(self, latest: dict) -> None:
-        for key, *_ in TRACES:
-            value = latest.get(key, 0.0)
-            try:
-                self._history[key].append(float(value))
-            except (TypeError, ValueError):
-                self._history[key].append(0.0)
-        self._frames = int(latest.get("frames", self._frames + 1))
+    def set_mode(self, mode: str) -> None:
+        if mode not in MODES:
+            raise ValueError(f"Unknown scope mode {mode!r}")
+        self._mode = mode
         self.update()
 
+    def push(self, snapshot: dict) -> None:
+        """Accept a pipeline snapshot (or a bare ``audio_viz`` dict)."""
+
+        viz = snapshot.get("audio_viz", snapshot)
+        if isinstance(viz, dict) and viz:
+            self._viz = viz
+        peak = float(self._viz.get("peak", 0.0) or 0.0)
+        target = min(9.0, max(1.0, 0.85 / max(peak, 0.08)))
+        self._gain += 0.18 * (target - self._gain)
+        self.update()
+
+    # -- painting ----------------------------------------------------------
     def paintEvent(self, _event: object) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
         rect = self.rect().adjusted(1, 1, -1, -1)
 
         background = QLinearGradient(0, 0, 0, rect.height())
-        background.setColorAt(0.0, QColor("#090F1C"))
-        background.setColorAt(1.0, QColor("#0D1B2E"))
+        background.setColorAt(0.0, QColor("#080D18"))
+        background.setColorAt(1.0, QColor("#0E1B2E"))
         painter.fillRect(rect, background)
 
-        self._draw_grid(painter, rect)
-        self._draw_traces(painter, rect)
+        area = QRectF(rect.left() + 4, rect.top() + 4, rect.width() - 8, rect.height() - 30)
+        self._draw_grid(painter, area)
+        if self._mode == "WAVE":
+            self._draw_wave(painter, area)
+        elif self._mode == "SPECTRUM":
+            self._draw_spectrum(painter, area)
+        elif self._mode == "PHASE":
+            self._draw_phase(painter, area)
+        else:
+            wave_rect = QRectF(area.left(), area.top(), area.width(), area.height() * 0.56)
+            spec_rect = QRectF(
+                area.left(),
+                area.top() + area.height() * 0.60,
+                area.width(),
+                area.height() * 0.40,
+            )
+            self._draw_wave(painter, wave_rect)
+            self._draw_spectrum(painter, spec_rect)
+            size = min(area.width(), area.height()) * 0.42
+            inset = QRectF(area.right() - size - 6, area.top() + 6, size, size)
+            self._draw_phase(painter, inset, compact=True)
+
+        self._draw_hud(painter, area)
         self._draw_legend(painter, rect)
         painter.setPen(QPen(QColor("#2E5F86"), 1))
         painter.drawRect(rect)
 
     def _draw_grid(self, painter: QPainter, rect: QRectF) -> None:
-        painter.setPen(QPen(QColor(38, 78, 112, 90), 1))
+        painter.setPen(QPen(QColor(38, 78, 112, 80), 1))
         for i in range(1, 12):
             x = rect.left() + rect.width() * i / 12.0
-            painter.drawLine(int(x), rect.top(), int(x), rect.bottom())
+            painter.drawLine(int(x), int(rect.top()), int(x), int(rect.bottom()))
         for i in range(1, 7):
             y = rect.top() + rect.height() * i / 7.0
-            painter.drawLine(rect.left(), int(y), rect.right(), int(y))
-        painter.setPen(QPen(QColor(56, 232, 255, 70), 1))
+            painter.drawLine(int(rect.left()), int(y), int(rect.right()), int(y))
+        painter.setPen(QPen(QColor(56, 232, 255, 55), 1))
         painter.drawLine(
-            rect.left(),
-            int(rect.top() + rect.height() / 2.0),
-            rect.right(),
-            int(rect.top() + rect.height() / 2.0),
+            int(rect.left()),
+            int(rect.top() + rect.height() / 2),
+            int(rect.right()),
+            int(rect.top() + rect.height() / 2),
         )
 
-    def _draw_traces(self, painter: QPainter, rect: QRectF) -> None:
-        pad = 18
-        usable = rect.adjusted(pad, pad, -pad, -34)
-        step = usable.width() / max(1, self._capacity - 1)
+    def _trace(
+        self,
+        painter: QPainter,
+        rect: QRectF,
+        values: list[float],
+        color: QColor,
+        *,
+        fill: bool = False,
+    ) -> None:
+        if len(values) < 2:
+            values = [0.0, 0.0]
+        center = rect.top() + rect.height() / 2.0
+        amplitude = rect.height() * 0.44
+        path = QPainterPath()
+        polygon = QPolygonF()
+        for index, value in enumerate(values):
+            x = rect.left() + rect.width() * index / (len(values) - 1)
+            y = center - max(-1.6, min(1.6, float(value) * self._gain)) * amplitude
+            if index == 0:
+                path.moveTo(QPointF(x, y))
+            else:
+                path.lineTo(QPointF(x, y))
+            polygon.append(QPointF(x, y))
 
-        for key, hex_color, low, high, _label in TRACES:
-            values = self._history[key]
-            if len(values) < 2:
-                continue
-            span = max(1e-6, high - low)
-            path = QPainterPath()
-            for index, value in enumerate(values):
-                x = usable.right() - (len(values) - 1 - index) * step
-                clamped = min(high, max(low, value))
-                y = usable.bottom() - (clamped - low) / span * usable.height()
-                point = QPointF(x, y)
-                if index == 0:
-                    path.moveTo(point)
-                else:
-                    path.lineTo(point)
+        if fill:
+            polygon.append(QPointF(rect.right(), center))
+            polygon.append(QPointF(rect.left(), center))
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QBrush(_with_alpha(color, 30)))
+            painter.drawPolygon(polygon)
 
-            color = QColor(hex_color)
-            glow = QColor(color)
-            glow.setAlpha(38)
-            painter.setPen(QPen(glow, 9, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            painter.drawPath(path)
-            painter.setPen(QPen(color, 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            painter.drawPath(path)
+        painter.setPen(QPen(_with_alpha(color, 45), 8, Qt.SolidLine, Qt.RoundCap))
+        painter.drawPath(path)
+        painter.setPen(QPen(color, 1.8, Qt.SolidLine, Qt.RoundCap))
+        painter.drawPath(path)
 
-            # Bright head marker makes the "now" edge obvious.
-            if values:
-                head_y = usable.bottom() - (
-                    min(high, max(low, values[-1])) - low
-                ) / span * usable.height()
-                painter.setBrush(color)
-                painter.setPen(Qt.NoPen)
-                painter.drawEllipse(QPointF(usable.right(), head_y), 3.5, 3.5)
+    def _draw_wave(self, painter: QPainter, rect: QRectF) -> None:
+        self._trace(painter, rect, self._viz.get("wave_left", []), CYAN, fill=True)
+        self._trace(painter, rect, self._viz.get("wave_right", []), PINK)
+        painter.setPen(QPen(_with_alpha(LIME, 90), 1))
+        painter.drawLine(
+            int(rect.left()),
+            int(rect.top() + rect.height() / 2),
+            int(rect.right()),
+            int(rect.top() + rect.height() / 2),
+        )
+
+    def _draw_spectrum(self, painter: QPainter, rect: QRectF) -> None:
+        values = self._viz.get("spectrum", []) or [0.0] * 64
+        count = max(1, len(values))
+        slot = rect.width() / count
+        gradient = QLinearGradient(rect.left(), rect.bottom(), rect.left(), rect.top())
+        gradient.setColorAt(0.0, QColor("#1E6E8C"))
+        gradient.setColorAt(0.45, CYAN)
+        gradient.setColorAt(0.75, PINK)
+        gradient.setColorAt(1.0, LIME)
+
+        outline = QPainterPath()
+        for index, value in enumerate(values):
+            height = max(2.0, min(1.0, float(value)) * rect.height() * 0.95)
+            x = rect.left() + index * slot
+            painter.fillRect(QRectF(x + 1, rect.bottom() - height, max(1.0, slot - 2), height), gradient)
+            painter.fillRect(
+                QRectF(x + 1, rect.bottom() + 2, max(1.0, slot - 2), height * 0.18),
+                _with_alpha(CYAN, 40),
+            )
+            point = QPointF(x + slot / 2.0, rect.bottom() - height)
+            if index == 0:
+                outline.moveTo(point)
+            else:
+                outline.lineTo(point)
+        painter.setPen(QPen(_with_alpha(LIME, 70), 1))
+        painter.drawPath(outline)
+
+    def _draw_phase(self, painter: QPainter, rect: QRectF, *, compact: bool = False) -> None:
+        cx = rect.left() + rect.width() / 2.0
+        cy = rect.top() + rect.height() / 2.0
+        radius = min(rect.width(), rect.height()) * 0.42
+        if radius <= 0:
+            return
+        painter.setPen(QPen(QColor(38, 78, 112, 110), 1))
+        for scale in (0.4, 0.7, 1.0):
+            painter.drawEllipse(QPointF(cx, cy), radius * scale, radius * scale)
+        painter.drawLine(int(cx - radius), int(cy), int(cx + radius), int(cy))
+        painter.drawLine(int(cx), int(cy - radius), int(cx), int(cy + radius))
+
+        points = self._viz.get("xy", []) or []
+        if len(points) < 2:
+            return
+        path = QPainterPath()
+        for index, point in enumerate(points):
+            x = cx + max(-1.6, min(1.6, float(point[0]) * self._gain)) * radius
+            y = cy - max(-1.6, min(1.6, float(point[1]) * self._gain)) * radius
+            if index == 0:
+                path.moveTo(QPointF(x, y))
+            else:
+                path.lineTo(QPointF(x, y))
+        painter.setPen(QPen(_with_alpha(VIOLET, 45), 7, Qt.SolidLine, Qt.RoundCap))
+        painter.drawPath(path)
+        painter.setPen(QPen(LIME if compact else CYAN, 1.6, Qt.SolidLine, Qt.RoundCap))
+        painter.drawPath(path)
+
+        if not compact:
+            painter.setPen(QColor("#6E8CAA"))
+            painter.drawText(int(rect.left()), int(rect.bottom() + 14), "L / R PHASE")
+
+    def _draw_hud(self, painter: QPainter, rect: QRectF) -> None:
+        rms = float(self._viz.get("rms", 0.0) or 0.0)
+        peak = float(self._viz.get("peak", 0.0) or 0.0)
+        painter.setFont(QFont("Menlo", 10))
+        painter.setPen(QColor("#8FB2D0"))
+        painter.drawText(
+            int(rect.left() + 4),
+            int(rect.top() + 14),
+            f"{self._mode}  //  RMS {rms:.3f}  PEAK {peak:.3f}  GAIN x{self._gain:.1f}",
+        )
 
     def _draw_legend(self, painter: QPainter, rect: QRectF) -> None:
-        painter.setFont(QFont("Menlo", 10))
-        x = rect.left() + 16.0
-        y = rect.bottom() - 12.0
-        for _key, hex_color, _low, _high, label in TRACES:
-            painter.setBrush(QColor(hex_color))
+        painter.setFont(QFont("Menlo", 9))
+        x = rect.left() + 14.0
+        y = rect.bottom() - 8.0
+        for label, color in (("LEFT", CYAN), ("RIGHT", PINK), ("SPECTRUM", LIME), ("PHASE", VIOLET)):
+            painter.setBrush(color)
             painter.setPen(Qt.NoPen)
-            painter.drawEllipse(QPointF(x, y - 3), 4, 4)
-            painter.setPen(QColor("#9FB6CE"))
-            painter.drawText(int(x + 10), int(y), label)
-            x += 78.0
-
-        painter.setPen(QColor("#547A9E"))
-        label = f"FRAME {self._frames:06d}  //  LIVE"
-        painter.drawText(int(rect.right() - 190), int(y), label)
+            painter.drawEllipse(QPointF(x, y - 3), 3.5, 3.5)
+            painter.setPen(QColor("#8FB2D0"))
+            painter.drawText(int(x + 8), int(y), label)
+            x += 92.0

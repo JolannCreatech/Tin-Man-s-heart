@@ -14,7 +14,7 @@ buffers, reporting and WAV/MIDI writing without leaving files behind.
 ## Unit suite
 
 ```bash
-uv run pytest -q          # 91 tests, ~16 s, no model load
+uv run pytest -q          # 94 tests, ~16 s, no model load
 uv run pytest --cov       # optional coverage
 uv run pytest tests/test_music_layers.py -q
 ```
@@ -36,7 +36,8 @@ so it never loads the 435 MB model or touches an audio device.
 | `test_music_layers.py` | MIDI analysis, deterministic acoustic/electronic renders, voicings, percussion calibration, eight-bar pattern, half-time, heartbeat timing/variation/tail, mixer/gains/filters/noise gate, cache identity. |
 | `test_cli.py` | the CLI exposes exactly `run`, `dev` and `rec`, each with working help; CLI options are wired into the config. |
 | `test_connection.py` | BLE payload decoding, connection factory, Garmin connect/stop lifecycle with a fake Bleak client, manual override, CLI wiring/failure, and a pipeline driven by a Garmin BPM sample. |
-| `test_gui.py` | headless Qt (`QT_QPA_PLATFORM=offscreen`): pipeline live controls, fullscreen window construction, scope painting, and a complete mock session that streams snapshots and accepts slider changes. |
+| `test_gui.py` | headless Qt (`QT_QPA_PLATFORM=offscreen`): pipeline live controls, fullscreen window construction, scope painting in every mode, and a complete mock session that streams snapshots and accepts slider changes. |
+| `test_audio_monitor.py` | the visualizer's data source: silence, waveform/spectrum/phase extraction from a stereo sine, band energies, mono input and ring-buffer wraparound. |
 
 The suite includes real 1.2 s mock pipeline sessions that assert continuous
 frames, non-silence, exact WAV length, MIDI presence and report contents.

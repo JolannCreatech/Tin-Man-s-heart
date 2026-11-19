@@ -26,7 +26,7 @@ from diastole.sensors.base import HeartRateSensor
 from diastole.sensors.simulated import SCENARIOS
 
 from .controller import SessionController
-from .scope import ScopeWidget
+from .scope import MODES, ScopeWidget
 
 CYAN = "#38E8FF"
 LIME = "#B6FF3C"
@@ -148,17 +148,47 @@ class MainWindow(QMainWindow):
         grid.setRowStretch(0, 3)
         grid.setRowStretch(1, 2)
 
-        scope_panel = _panel("OSCILLOSCOPE // LIVE SIGNAL TRACES", CYAN)
+        scope_panel = _panel("OSCILLOSCOPE // AUDIO REACTIVE", CYAN)
         scope_layout = QVBoxLayout(scope_panel)
         scope_layout.setContentsMargins(6, 6, 6, 4)
+        scope_layout.addLayout(self._build_scope_modes())
         self.scope = ScopeWidget()
-        scope_layout.addWidget(self.scope)
+        scope_layout.addWidget(self.scope, 1)
         grid.addWidget(scope_panel, 0, 0, 1, 2)
         grid.addWidget(self._build_controls(), 0, 2)
         grid.addWidget(self._build_heart_panel(), 1, 0)
         grid.addWidget(self._build_music_panel(), 1, 1)
         grid.addWidget(self._build_engine_panel(), 1, 2)
         root.addLayout(grid, 1)
+
+    def _build_scope_modes(self) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(5)
+        self.mode_buttons: dict[str, QPushButton] = {}
+        for mode in MODES:
+            button = QPushButton(mode)
+            button.setObjectName("mode")
+            button.setCheckable(True)
+            button.setChecked(mode == "ALL")
+            button.setStyleSheet(
+                "QPushButton#mode { padding: 4px 10px; font-size: 10px; "
+                "background: #0D1B2E; border: 1px solid #2A4A70; }"
+                "QPushButton#mode:checked { background: #38E8FF; color: #07101C; "
+                "border-color: #38E8FF; font-weight: bold; }"
+            )
+            button.clicked.connect(lambda _checked, name=mode: self._set_scope_mode(name))
+            self.mode_buttons[mode] = button
+            row.addWidget(button)
+        row.addStretch(1)
+        self.viz_label = QLabel("RMS --")
+        self.viz_label.setStyleSheet(f"color: {MUTED}; font-size: 10px;")
+        row.addWidget(self.viz_label)
+        return row
+
+    def _set_scope_mode(self, mode: str) -> None:
+        self.scope.set_mode(mode)
+        for name, button in self.mode_buttons.items():
+            button.setChecked(name == mode)
 
     def _build_header(self) -> QHBoxLayout:
         header = QHBoxLayout()
@@ -461,7 +491,11 @@ class MainWindow(QMainWindow):
     @pyqtSlot(dict)
     def _on_snapshot(self, snap: dict) -> None:
         latest = snap.get("latest", {}) or {}
-        self.scope.push(latest)
+        self.scope.push(snap)
+        viz = snap.get("audio_viz", {}) or {}
+        self.viz_label.setText(
+            f"RMS {float(viz.get('rms', 0.0)):.3f}  PEAK {float(viz.get('peak', 0.0)):.3f}"
+        )
 
         self._values["bpm_raw"].setText(f"{latest.get('bpm_raw', 0.0):5.1f}")
         self._values["bpm"].setText(f"{latest.get('bpm', 0.0):5.1f}")

@@ -85,8 +85,10 @@ listed in `docs/commands.md`.
 
 The console opens fullscreen and is the normal way to drive `run`:
 
-- **Oscilloscope** (top-left): six glowing rolling traces for BPM, tempo,
-  arousal, density, note activity and drum energy.
+- **Oscilloscope** (top-left): a real audio-driven visualizer with four modes —
+  `WAVE` (stereo amplitude), `SPECTRUM` (64 bands), `PHASE` (Lissajous L/R) and
+  `ALL` (all three at once). It reads the final mixed block after the heartbeat,
+  accompaniment and limiter, so what you see is what you hear.
 - **Control deck** (top-right): a big BPM readout, a **manual BPM slider**
   (30–220), an `AUTO` checkbox to hand control back to the sensor, a
   **model-temperature slider**, a master-gain slider and a scenario selector.

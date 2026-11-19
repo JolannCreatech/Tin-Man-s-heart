@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+from diastole.audio.monitor import AudioMonitor
 from diastole.config import AudioConfig
 
 
@@ -157,6 +158,7 @@ class AudioPlayer:
         self.ring = ring
         self.processor = processor
         self.recorder = recorder
+        self.monitor = AudioMonitor(sample_rate=config.sample_rate)
         self.frames_played = 0
         self.underruns = 0
         self.blocks_played = 0
@@ -184,6 +186,7 @@ class AudioPlayer:
                 self.error = f"playback error: {exc}"
         if self.recorder is not None:
             self.recorder.write(samples)
+        self.monitor.push(samples)
         self.frames_played += samples.shape[0]
         self._last_block_time = time.monotonic()
 

@@ -520,6 +520,7 @@ class Pipeline:
             {
                 "audio_mode": self.player.mode,
                 "audible": self.player.is_audible,
+                "audio_viz": self.player.monitor.snapshot(),
                 "underruns": self.player.underruns,
                 "buffer_seconds": round(self.ring.available / SAMPLE_RATE, 3),
                 "buffer_fraction": round(self.ring.fill_fraction, 3),

@@ -71,9 +71,23 @@ def test_window_builds_fullscreen(qt_app: QApplication) -> None:
 def test_scope_accepts_empty_and_real_frames(qt_app: QApplication) -> None:
     scope = ScopeWidget()
     scope.push({})
-    scope.push({"bpm": 88.0, "tempo": 74.0, "arousal": 0.5, "frames": 4})
+    scope.push(
+        {
+            "audio_viz": {
+                "wave_left": [0.2] * 256,
+                "wave_right": [-0.1] * 256,
+                "spectrum": [0.5] * 64,
+                "xy": [[0.2, -0.1]] * 256,
+                "rms": 0.12,
+                "peak": 0.4,
+            }
+        }
+    )
     _pump(qt_app, 0.02)
-    assert scope._history["bpm"][-1] == pytest.approx(88.0)
+    assert scope._viz["rms"] == pytest.approx(0.12)
+    for mode in ("WAVE", "SPECTRUM", "PHASE", "ALL"):
+        scope.set_mode(mode)
+        assert scope._mode == mode
 
 
 def test_run_gui_enters_qt_event_loop(
@@ -107,6 +121,8 @@ def test_gui_session_streams_snapshots_and_controls(
     assert window.bpm_big.text().strip() != "--.-"
     assert window._values["sensor"].text() == "CONNECTED"
     assert window.controller.running is False
+    assert len(window.scope._viz.get("wave_left", [])) == 256
+    assert len(window.scope._viz.get("spectrum", [])) == 64
 
     # Live controls keep working after the run: they act on the same pipeline.
     window.auto_bpm.setChecked(False)
