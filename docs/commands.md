@@ -80,7 +80,7 @@ uv run diastole run --no-gui                # force the terminal dashboard
 
 `--gui` (the default in an interactive terminal) replaces the rich terminal
 dashboard with `src/diastole/ui/`: a fullscreen window with an audio-reactive
-scope (modes `WAVE`, `SPECTRUM`, `PHASE`, `ALL`), a BPM slider (30–220), an `AUTO`
+spectrum analyser (64 FFT bands), a BPM slider (30–220), an `AUTO`
 toggle that releases the manual BPM back to the sensor, a model-temperature
 slider, a master-gain slider, a scenario selector, and panels showing every
 metric from the old dashboard plus engine and session details. The scope is fed

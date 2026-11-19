@@ -75,10 +75,7 @@ def test_scope_accepts_empty_and_real_frames(qt_app: QApplication) -> None:
     scope.push(
         {
             "audio_viz": {
-                "wave_left": [0.2] * 256,
-                "wave_right": [-0.1] * 256,
                 "spectrum": [0.5] * 64,
-                "xy": [[0.2, -0.1]] * 256,
                 "rms": 0.12,
                 "peak": 0.4,
             }
@@ -87,13 +84,12 @@ def test_scope_accepts_empty_and_real_frames(qt_app: QApplication) -> None:
     _pump(qt_app, 0.02)
     assert scope._has_data is True
     assert scope._viz["rms"] == pytest.approx(0.12)
-    for mode in ("WAVE", "SPECTRUM", "PHASE", "ALL"):
-        scope.set_mode(mode)
-        assert scope._mode == mode
+    assert len(scope._viz["spectrum"]) == 64
+    assert not hasattr(scope, "set_mode"), "scope should expose no mode options"
 
 
-def test_scope_does_not_paint_a_solid_brush_over_traces(qt_app: QApplication) -> None:
-    """The legend dots must not leave a brush that fills the whole widget."""
+def test_scope_does_not_paint_a_solid_brush_over_spectrum(qt_app: QApplication) -> None:
+    """A leftover painter brush must not fill the whole widget."""
 
     scope = ScopeWidget()
     scope.resize(900, 300)
@@ -101,10 +97,7 @@ def test_scope_does_not_paint_a_solid_brush_over_traces(qt_app: QApplication) ->
     scope.push(
         {
             "audio_viz": {
-                "wave_left": [0.2] * 256,
-                "wave_right": [-0.1] * 256,
                 "spectrum": [0.5] * 64,
-                "xy": [[0.2, -0.1]] * 256,
                 "rms": 0.12,
                 "peak": 0.4,
             }
@@ -158,7 +151,6 @@ def test_gui_session_streams_snapshots_and_controls(
     assert window.bpm_big.text().strip() != "--.-"
     assert window._values["sensor"].text() == "CONNECTED"
     assert window.controller.running is False
-    assert len(window.scope._viz.get("wave_left", [])) == 256
     assert len(window.scope._viz.get("spectrum", [])) == 64
 
     # Live controls keep working after the run: they act on the same pipeline.

@@ -88,9 +88,8 @@ The console opens fullscreen and is the normal way to drive `run`. The session
 animated standby sweep is shown while the model loads). `START SESSION` /
 `Space` restarts it after a stop.
 
-- **Oscilloscope** (top-left): a real audio-driven visualizer with four modes —
-  `WAVE` (stereo amplitude), `SPECTRUM` (64 bands), `PHASE` (Lissajous L/R) and
-  `ALL` (all three at once). It reads the final mixed block after the heartbeat,
+- **Spectrum** (top-left): a 64-band real-time FFT analyser with a CRT grid and
+  gradient bars. It reads the final mixed block after the heartbeat,
   accompaniment and limiter, so what you see is what you hear.
 - **Control deck** (top-right): a big BPM readout, a **manual BPM slider**
   (30–220), an `AUTO` checkbox to hand control back to the sensor, a
