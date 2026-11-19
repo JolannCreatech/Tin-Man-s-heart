@@ -11,12 +11,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 from PyQt5.QtCore import QPoint  # noqa: E402
-from PyQt5.QtWidgets import QApplication  # noqa: E402
+from PyQt5.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 from diastole.config import ArrangementConfig, AudioConfig, RuntimeConfig  # noqa: E402
+from diastole.connection import GarminHeartRateSensor  # noqa: E402
 from diastole.music.styles import STYLE_BY_KEY  # noqa: E402
 from diastole.runtime.pipeline import Pipeline  # noqa: E402
-from diastole.sensors.base import StaticSensor  # noqa: E402
+from diastole.sensors.base import SensorStatus, StaticSensor  # noqa: E402
+from diastole.sensors.simulated import SimulatedHeartRateSensor  # noqa: E402
 from diastole.ui import MainWindow, ScopeWidget  # noqa: E402
 
 
@@ -117,6 +119,59 @@ def test_pipeline_pause_resume_keeps_session_state(tmp_path) -> None:
     assert report["session"]["frames"] > 2
     assert pipeline.paths.wav.exists()
     assert pipeline.paused is False
+
+
+def test_pipeline_set_sensor_swaps_live_source(tmp_path) -> None:
+    config = dataclasses.replace(_config(duration=None), output_dir=tmp_path)
+    old = StaticSensor(60)
+    pipeline = Pipeline(
+        config,
+        mock=True,
+        use_reference=False,
+        sensor=old,
+        output_dir=tmp_path,
+    )
+    pipeline.start()
+    try:
+        assert _wait_for(lambda: pipeline.snapshot()["frames"] > 2)
+        new = StaticSensor(150)
+        pipeline.set_sensor(new)
+        assert pipeline.sensor is new
+        assert old.status is SensorStatus.DISCONNECTED
+        assert new.status is SensorStatus.CONNECTED
+        assert _wait_for(
+            lambda: pipeline.snapshot()["latest"].get("bpm_raw", 0.0) > 100.0,
+            timeout=4.0,
+        )
+    finally:
+        pipeline.stop()
+
+
+def test_pipeline_set_sensor_failure_keeps_old_source(tmp_path) -> None:
+    config = dataclasses.replace(_config(duration=None), output_dir=tmp_path)
+    old = StaticSensor(60)
+    pipeline = Pipeline(
+        config,
+        mock=True,
+        use_reference=False,
+        sensor=old,
+        output_dir=tmp_path,
+    )
+    pipeline.start()
+    try:
+        assert _wait_for(lambda: pipeline.snapshot()["frames"] > 2)
+
+        class BrokenSensor(StaticSensor):
+            def start(self) -> None:
+                raise RuntimeError("sensor refused to start")
+
+        broken = BrokenSensor(150)
+        with pytest.raises(RuntimeError, match="refused"):
+            pipeline.set_sensor(broken)
+        assert pipeline.sensor is old
+        assert old.status is SensorStatus.CONNECTED
+    finally:
+        pipeline.stop()
 
 
 def test_pipeline_live_style_switch(tmp_path) -> None:
@@ -245,6 +300,124 @@ def test_gui_uses_one_play_pause_control(
     _pump(qt_app, 0.1)
     assert window.controller.paused is False
     assert window.play_pause_button.text() == "PAUSE"
+    window.close()
+
+
+def test_gui_input_selector_switches_manual_and_garmin(
+    qt_app: QApplication, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import diastole.ui.controller as controller_module
+
+    class FakeGarmin(GarminHeartRateSensor):
+        def start(self) -> None:
+            self._set_status(SensorStatus.CONNECTED)
+            self._ready.set()
+
+        def wait_until_ready(self, timeout: float | None = None) -> bool:
+            return True
+
+        def stop(self) -> None:
+            self._set_status(SensorStatus.DISCONNECTED)
+
+    garmin = FakeGarmin(address="AA:BB")
+
+    def fake_create(name: str, **kwargs: object) -> object:
+        if name == "garmin":
+            return garmin
+        return SimulatedHeartRateSensor(
+            scenario=str(kwargs.get("scenario", "rest")),
+            seed=int(kwargs.get("seed", 0)),  # type: ignore[arg-type]
+        )
+
+    monkeypatch.setattr(controller_module, "create_connection", fake_create)
+    config = dataclasses.replace(_config(duration=None), output_dir=tmp_path)
+    window = MainWindow(config, sensor=StaticSensor(70), mock=True, use_reference=False)
+    window.show()
+    _pump(qt_app, 0.05)
+
+    assert [window.source_combo.itemText(i) for i in range(window.source_combo.count())] == [
+        "Manual",
+        "Garmin",
+    ]
+    fullscreen = next(
+        button
+        for button in window.findChildren(QPushButton)
+        if "FULLSCREEN" in button.text()
+    )
+    assert (
+        window.source_combo.mapTo(window, QPoint(0, 0)).x()
+        < fullscreen.mapTo(window, QPoint(0, 0)).x()
+    ), "INPUT must sit just left of FULLSCREEN"
+
+    window.play_pause_button.click()
+    _pump(qt_app, 0.2)
+    window.source_combo.setCurrentIndex(1)  # Garmin
+    _pump(qt_app, 0.3)
+    assert window.controller.source == "garmin"
+    assert window.source_combo.currentData() == "garmin"
+    assert window.controller.pipeline is not None
+    assert window.controller.pipeline.sensor is garmin
+    assert garmin.status is SensorStatus.CONNECTED
+
+    window.source_combo.setCurrentIndex(0)  # Manual
+    _pump(qt_app, 0.2)
+    assert window.controller.source == "manual"
+    assert window.source_combo.currentData() == "manual"
+    assert window.scenario_combo.currentText() == "manual"
+    assert window.auto_bpm.isChecked() is False
+    assert garmin.status is SensorStatus.DISCONNECTED
+    assert isinstance(window.controller.pipeline.sensor, SimulatedHeartRateSensor)
+    assert window.controller.pipeline.sensor.manual_bpm == pytest.approx(
+        float(window.bpm_slider.value())
+    )
+    window.close()
+
+
+def test_gui_garmin_failure_reverts_to_manual(
+    qt_app: QApplication, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import diastole.ui.controller as controller_module
+
+    class BrokenGarmin(GarminHeartRateSensor):
+        def start(self) -> None:
+            self._set_status(SensorStatus.CONNECTING)
+
+        def wait_until_ready(self, timeout: float | None = None) -> bool:
+            self._error = "BleakError: device not found"
+            return False
+
+        def stop(self) -> None:
+            self._set_status(SensorStatus.DISCONNECTED)
+
+    broken = BrokenGarmin()
+
+    def fake_create(name: str, **kwargs: object) -> object:
+        if name == "garmin":
+            return broken
+        return SimulatedHeartRateSensor(
+            scenario=str(kwargs.get("scenario", "rest")),
+            seed=int(kwargs.get("seed", 0)),  # type: ignore[arg-type]
+        )
+
+    monkeypatch.setattr(controller_module, "create_connection", fake_create)
+    config = dataclasses.replace(_config(duration=None), output_dir=tmp_path)
+    current = StaticSensor(70)
+    window = MainWindow(config, sensor=current, mock=True, use_reference=False)
+    window.show()
+    window.play_pause_button.click()
+    _pump(qt_app, 0.2)
+
+    window.source_combo.setCurrentIndex(1)  # Garmin
+    _pump(qt_app, 0.3)
+
+    assert window.controller.source == "manual"
+    assert window.source_combo.currentData() == "manual"
+    assert "device not found" in window.error_label.text()
+    assert window.controller.pipeline is not None
+    assert window.controller.pipeline.sensor is current
+    assert broken.status is SensorStatus.DISCONNECTED
+    assert window.auto_bpm.isChecked() is False
+    assert window.scenario_combo.currentText() == "manual"
     window.close()
 
 

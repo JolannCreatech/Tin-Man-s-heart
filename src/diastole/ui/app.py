@@ -67,13 +67,14 @@ def run_gui(
     mock: bool = False,
     use_reference: bool = True,
     connection: str = "simulated",
+    garmin_address: str | None = None,
     style: str | None = None,
     auto_start: bool = True,
 ) -> int:
     """Open the Qt console and run one session. Returns the Qt exit code.
 
-    ``connection`` is accepted for CLI compatibility; the console deliberately
-    no longer displays connection-status chatter.
+    ``connection`` only selects the initial INPUT entry (``manual`` or
+    ``garmin``); the console no longer displays connection-status chatter.
     """
 
     app = QApplication.instance()
@@ -88,6 +89,8 @@ def run_gui(
         mock=mock,
         use_reference=use_reference,
         style=style,
+        source="garmin" if connection == "garmin" else "manual",
+        garmin_address=garmin_address,
     )
     window.showFullScreen()
     # Keep the session alive on launch so the spectrum is not blank. The single

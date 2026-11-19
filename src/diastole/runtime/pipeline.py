@@ -547,6 +547,24 @@ class Pipeline:
             self._stop_event.set()
 
     # -- control ----------------------------------------------------------
+    def set_sensor(self, sensor: HeartRateSensor) -> None:
+        """Swap the live heart-rate source without restarting the session.
+
+        The new sensor is started before the pointer is swapped when the
+        pipeline is already running, so the generation thread never reads a
+        source that was just stopped.  Used by the GUI ``INPUT`` selector.
+        """
+
+        if sensor is self.sensor:
+            return
+        running = self._started and not self._stopped
+        if running:
+            sensor.start()  # no swap if this fails; the old sensor keeps feeding
+        with self._lock:
+            old = self.sensor
+            self.sensor = sensor
+        old.stop()
+
     @property
     def paused(self) -> bool:
         return self._pause_event.is_set()

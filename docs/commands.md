@@ -89,6 +89,18 @@ thump level. The spectrum is fed by `AudioMonitor`, which taps the final
 mixed block in the playback thread — the FFT bands and level meters are real
 measurements, not a canned animation.
 
+The header has an `INPUT` selector just left of `FULLSCREEN`:
+
+- `Manual` uses the simulated sensor, with the BPM slider as the manual drive.
+- `Garmin` connects to the BLE heart-rate strap (the `--garmin-address` value,
+  `GARMIN_HEART_RATE_ADDRESS`, or the built-in address) and feeds its readings
+  into the same processing chain.
+- Switching happens live through `Pipeline.set_sensor()`: the session keeps
+  running and no pipeline is rebuilt. A failed Garmin connection leaves the
+  previous source active, reverts the selector and shows the error in the
+  engine panel. `--connection garmin` preselects `Garmin` and validates the
+  connection before the window opens.
+
 The eight pads are `Techno`, `Acoustic`, `Rock`, `RnB`, `Pop`, `Hip hop`, `Jazz`
 and `Metal`. Clicking one (or pressing `1`–`8`) calls `Pipeline.set_style()`,
 which only swaps the MusicCoCa text prompt fed to MRT2 on the next frames. It

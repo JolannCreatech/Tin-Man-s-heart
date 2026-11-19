@@ -91,6 +91,12 @@ music is playing; clicking it freezes generation, playback and recording in
 place, and clicking again resumes at the exact same point. The session, model
 state and WAV are never restarted.
 
+- **INPUT** (top right, just left of `FULLSCREEN`): choose `Manual` or `Garmin`.
+  `Manual` drives the BPM from the slider through the simulated source; `Garmin`
+  uses the BLE heart-rate strap. Switching is live: the pipeline swaps the
+  sensor without restarting the session. If the strap cannot connect, the
+  selector reverts to the last working source and the error is shown in the
+  engine panel. `--connection garmin` simply preselects `Garmin` on launch.
 - **Performance pad** (left): eight large, titled pads — Techno, Acoustic,
   Rock, RnB, Pop, Hip hop, Jazz and Metal. Click one (or press `1`–`8`) to change
   the style of the music **MRT2 generates**: the pad only swaps the MusicCoCa

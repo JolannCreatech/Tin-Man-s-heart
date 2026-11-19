@@ -125,6 +125,8 @@ class MainWindow(QMainWindow):
         mock: bool = False,
         use_reference: bool = True,
         style: str | None = None,
+        source: str = "manual",
+        garmin_address: str | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle("DIASTOLE — Live Console")
@@ -133,6 +135,8 @@ class MainWindow(QMainWindow):
         self._bars: dict[str, QProgressBar] = {}
         self._bar_values: dict[str, QLabel] = {}
         self._updating_sliders = False
+        self._active_source = "garmin" if str(source).lower() == "garmin" else "manual"
+        self._source_error = ""
         initial_style = style_for_prompt(style)
         self._active_style_key = initial_style.key if initial_style else None
         self._style_label = (
@@ -146,6 +150,8 @@ class MainWindow(QMainWindow):
             mock=mock,
             use_reference=use_reference,
             style=self._active_style_key,
+            source=self._active_source,
+            garmin_address=garmin_address,
         )
 
         self._build_ui()
@@ -255,6 +261,19 @@ class MainWindow(QMainWindow):
         self.clock_label = QLabel("00:00")
         self.clock_label.setStyleSheet(f"color: {MUTED}; font-size: 12px;")
 
+        input_label = QLabel("INPUT")
+        input_label.setStyleSheet(
+            f"color: {MUTED}; font-size: 10px; letter-spacing: 2px;"
+        )
+        self.source_combo = QComboBox()
+        self.source_combo.setObjectName("source")
+        self.source_combo.addItem("Manual", "manual")
+        self.source_combo.addItem("Garmin", "garmin")
+        self.source_combo.setCurrentIndex(
+            1 if self._active_source == "garmin" else 0
+        )
+        self.source_combo.setToolTip("Heart-rate input: manual BPM or Garmin BLE")
+
         fullscreen = QPushButton("FULLSCREEN  F")
         fullscreen.clicked.connect(self._toggle_fullscreen)
         quit_button = QPushButton("QUIT  Q")
@@ -264,6 +283,8 @@ class MainWindow(QMainWindow):
         header.addWidget(subtitle)
         header.addStretch(1)
         header.addWidget(self.clock_label)
+        header.addWidget(input_label)
+        header.addWidget(self.source_combo)
         header.addWidget(fullscreen)
         header.addWidget(quit_button)
         return header
@@ -477,6 +498,10 @@ class MainWindow(QMainWindow):
         self.controller.snapshotReady.connect(self._on_snapshot)
         self.controller.sessionFinished.connect(self._on_finished)
         self.controller.sessionFailed.connect(self._on_failed)
+        self.controller.sourceReady.connect(self._on_source_ready)
+        self.controller.sourceFailed.connect(self._on_source_failed)
+        self.controller.sourceBusy.connect(self._on_source_busy)
+        self.source_combo.currentIndexChanged.connect(self._on_source_changed)
         self.play_pause_button.clicked.connect(self._on_play_pause)
         self.bpm_slider.valueChanged.connect(self._on_bpm_slider)
         self.auto_bpm.toggled.connect(self._on_auto_toggled)
@@ -508,6 +533,7 @@ class MainWindow(QMainWindow):
         self._refresh_static()
 
     def _refresh_static(self) -> None:
+        self.scenario_combo.setEnabled(self._active_source == "manual")
         self._values["style"].setText(self._style_label)
         self._values["output"].setText(str(self._config.output_dir))
         self._values["bpm_manual"].setText(f"{self.bpm_slider.value()}")
@@ -516,6 +542,66 @@ class MainWindow(QMainWindow):
         self._values["heartbeat_gain"].setText(
             f"{self.heartbeat_slider.value()}%"
         )
+
+    def _on_source_changed(self, _index: int) -> None:
+        source = self.source_combo.currentData()
+        self._source_error = ""
+        self.error_label.setText("")
+        if source == "garmin":
+            self.scenario_combo.setEnabled(False)
+            # A real strap drives the BPM; drop any manual override first.
+            self.auto_bpm.setChecked(True)
+            self.controller.set_source("garmin")
+            return
+        self._apply_manual_source()
+
+    def _apply_manual_source(self) -> None:
+        """Manual input = the BPM slider, through the simulated sensor."""
+
+        self._updating_sliders = True
+        self.auto_bpm.setChecked(False)
+        self._updating_sliders = False
+        self.scenario_combo.setCurrentText("manual")
+        self.controller.set_scenario("manual")
+        self.controller.set_bpm(float(self.bpm_slider.value()))
+        self.controller.set_source("manual")
+
+    @pyqtSlot(str)
+    def _on_source_ready(self, source: str) -> None:
+        self._active_source = source
+        self._source_error = ""
+        self.error_label.setText("")
+        index = self.source_combo.findData(source)
+        if index >= 0:
+            self.source_combo.blockSignals(True)
+            self.source_combo.setCurrentIndex(index)
+            self.source_combo.blockSignals(False)
+        self.source_combo.setEnabled(True)
+        self.scenario_combo.setEnabled(source == "manual")
+
+    @pyqtSlot(bool)
+    def _on_source_busy(self, busy: bool) -> None:
+        self.source_combo.setEnabled(not busy)
+
+    @pyqtSlot(str)
+    def _on_source_failed(self, message: str) -> None:
+        self._source_error = message
+        self.error_label.setText(message)
+        self.source_combo.setEnabled(True)
+        self.scenario_combo.setEnabled(self._active_source == "manual")
+        index = self.source_combo.findData(self._active_source)
+        if index >= 0:
+            self.source_combo.blockSignals(True)
+            self.source_combo.setCurrentIndex(index)
+            self.source_combo.blockSignals(False)
+        if self._active_source == "manual":
+            # Garmin selection dropped AUTO before failing; restore manual drive.
+            self._updating_sliders = True
+            self.auto_bpm.setChecked(False)
+            self._updating_sliders = False
+            self.controller.set_bpm(float(self.bpm_slider.value()))
+            self.scenario_combo.setCurrentText("manual")
+            self.controller.set_scenario("manual")
 
     def _on_bpm_slider(self, value: int) -> None:
         if self._updating_sliders:
@@ -619,7 +705,7 @@ class MainWindow(QMainWindow):
         elapsed = float(snap.get("elapsed", 0.0))
         self.clock_label.setText(f"{int(elapsed // 60):02d}:{int(elapsed % 60):02d}")
         self._sync_transport()
-        error = snap.get("reference_error")
+        error = self._source_error or snap.get("reference_error")
         self.error_label.setText(str(error) if error else "")
         self.log_label.setText("\n".join(self.controller.messages[-3:]))
 

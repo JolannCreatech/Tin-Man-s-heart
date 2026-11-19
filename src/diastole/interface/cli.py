@@ -466,6 +466,7 @@ def run(**kwargs: object) -> None:
                 mock=bool(kwargs["mock"]),
                 use_reference=not kwargs["no_reference"],
                 connection=str(kwargs["connection"]),
+                garmin_address=kwargs["garmin_address"],
                 style=kwargs["text_style"],
             )
         )
