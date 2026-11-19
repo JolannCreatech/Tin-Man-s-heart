@@ -71,6 +71,7 @@ def test_window_builds_fullscreen(qt_app: QApplication) -> None:
 def test_scope_accepts_empty_and_real_frames(qt_app: QApplication) -> None:
     scope = ScopeWidget()
     scope.push({})
+    assert scope._has_data is False
     scope.push(
         {
             "audio_viz": {
@@ -84,6 +85,7 @@ def test_scope_accepts_empty_and_real_frames(qt_app: QApplication) -> None:
         }
     )
     _pump(qt_app, 0.02)
+    assert scope._has_data is True
     assert scope._viz["rms"] == pytest.approx(0.12)
     for mode in ("WAVE", "SPECTRUM", "PHASE", "ALL"):
         scope.set_mode(mode)
@@ -99,11 +101,17 @@ def test_run_gui_enters_qt_event_loop(
     monkeypatch.setattr(
         app_module.QApplication, "exec_", lambda self: calls.append(True) or 0
     )
+    # Capture the deferred auto-start instead of leaving a stray timer behind.
+    scheduled: list[object] = []
+    monkeypatch.setattr(
+        app_module.QTimer, "singleShot", lambda delay, fn: scheduled.append(fn)
+    )
     code = app_module.run_gui(
         _config(), sensor=StaticSensor(70), mock=True, use_reference=False
     )
     assert code == 0
     assert calls
+    assert len(scheduled) == 1, "the session must auto-start so the scope is alive on launch"
 
 
 def test_gui_session_streams_snapshots_and_controls(

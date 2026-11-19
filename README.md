@@ -83,7 +83,10 @@ listed in `docs/commands.md`.
 
 ## Live console (Qt)
 
-The console opens fullscreen and is the normal way to drive `run`:
+The console opens fullscreen and is the normal way to drive `run`. The session
+**starts automatically** on launch, so the visualizer is live immediately (an
+animated standby sweep is shown while the model loads). `START SESSION` /
+`Space` restarts it after a stop.
 
 - **Oscilloscope** (top-left): a real audio-driven visualizer with four modes —
   `WAVE` (stereo amplitude), `SPECTRUM` (64 bands), `PHASE` (Lissajous L/R) and

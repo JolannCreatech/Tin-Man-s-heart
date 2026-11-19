@@ -7,7 +7,7 @@ the lines move with the audio actually being played and recorded.
 
 from __future__ import annotations
 
-from PyQt5.QtCore import QPointF, QRectF, Qt
+from PyQt5.QtCore import QPointF, QRectF, Qt, QTimer
 from PyQt5.QtGui import (
     QBrush,
     QColor,
@@ -42,8 +42,16 @@ class ScopeWidget(QWidget):
         self._mode = "ALL"
         self._gain = 1.0
         self._viz: dict = {}
+        self._has_data = False
+        self._idle_phase = 0.0
         self.setMinimumHeight(220)
-        self.setAttribute(Qt.WA_OpaquePaintEvent, True)
+        # An idle sweep keeps the panel visibly alive from the very first frame,
+        # even while the model is still loading. Real audio replaces it as soon
+        # as the first block arrives.
+        self._idle_timer = QTimer(self)
+        self._idle_timer.setInterval(40)
+        self._idle_timer.timeout.connect(self._tick_idle)
+        self._idle_timer.start()
 
     def set_mode(self, mode: str) -> None:
         if mode not in MODES:
@@ -57,6 +65,7 @@ class ScopeWidget(QWidget):
         viz = snapshot.get("audio_viz", snapshot)
         if isinstance(viz, dict) and viz:
             self._viz = viz
+            self._has_data = True
         peak = float(self._viz.get("peak", 0.0) or 0.0)
         target = min(9.0, max(1.0, 0.85 / max(peak, 0.08)))
         self._gain += 0.18 * (target - self._gain)
@@ -75,6 +84,15 @@ class ScopeWidget(QWidget):
 
         area = QRectF(rect.left() + 4, rect.top() + 4, rect.width() - 8, rect.height() - 30)
         self._draw_grid(painter, area)
+        if not self._has_data:
+            # No analysis yet (session not started / model still loading).
+            # Show an explicit standby screen instead of a deceptively empty grid.
+            self._draw_standby(painter, area)
+            self._draw_hud(painter, area)
+            self._draw_legend(painter, rect)
+            painter.setPen(QPen(QColor("#2E5F86"), 1))
+            painter.drawRect(rect)
+            return
         if self._mode == "WAVE":
             self._draw_wave(painter, area)
         elif self._mode == "SPECTRUM":
@@ -116,6 +134,45 @@ class ScopeWidget(QWidget):
             int(rect.top() + rect.height() / 2),
         )
 
+    def _tick_idle(self) -> None:
+        if not self._has_data:
+            self._idle_phase += 0.12
+            self.update()
+        elif self._idle_timer.isActive():
+            self._idle_timer.stop()
+
+    def _draw_standby(self, painter: QPainter, rect: QRectF) -> None:
+        """A moving demo sweep so the panel is never mistaken for a dead scope."""
+
+        import math
+
+        center = rect.top() + rect.height() / 2.0
+        amplitude = rect.height() * 0.18
+        for color, freq, phase in (
+            (CYAN, 0.045, 0.0),
+            (PINK, 0.031, 1.7),
+        ):
+            path = QPainterPath()
+            for index, x in enumerate(range(int(rect.left() + 4), int(rect.right() - 4), 3)):
+                y = center - math.sin((x * freq) + self._idle_phase + phase) * amplitude
+                point = QPointF(x, y)
+                if index == 0:
+                    path.moveTo(point)
+                else:
+                    path.lineTo(point)
+            painter.setPen(QPen(_with_alpha(color, 55), 8, Qt.SolidLine, Qt.RoundCap))
+            painter.drawPath(path)
+            painter.setPen(QPen(_with_alpha(color, 160), 2, Qt.SolidLine, Qt.RoundCap))
+            painter.drawPath(path)
+
+        painter.setFont(QFont("Menlo", 12))
+        painter.setPen(QColor("#7E9BB8"))
+        painter.drawText(
+            rect.adjusted(0, int(rect.height() * 0.30), 0, 0),
+            Qt.AlignHCenter | Qt.AlignTop,
+            "AWAITING AUDIO // SESSION STARTS AUTOMATICALLY",
+        )
+
     def _trace(
         self,
         painter: QPainter,
@@ -144,12 +201,12 @@ class ScopeWidget(QWidget):
             polygon.append(QPointF(rect.right(), center))
             polygon.append(QPointF(rect.left(), center))
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QBrush(_with_alpha(color, 30)))
+            painter.setBrush(QBrush(_with_alpha(color, 55)))
             painter.drawPolygon(polygon)
 
-        painter.setPen(QPen(_with_alpha(color, 45), 8, Qt.SolidLine, Qt.RoundCap))
+        painter.setPen(QPen(_with_alpha(color, 70), 12, Qt.SolidLine, Qt.RoundCap))
         painter.drawPath(path)
-        painter.setPen(QPen(color, 1.8, Qt.SolidLine, Qt.RoundCap))
+        painter.setPen(QPen(color, 2.6, Qt.SolidLine, Qt.RoundCap))
         painter.drawPath(path)
 
     def _draw_wave(self, painter: QPainter, rect: QRectF) -> None:
@@ -213,9 +270,9 @@ class ScopeWidget(QWidget):
                 path.moveTo(QPointF(x, y))
             else:
                 path.lineTo(QPointF(x, y))
-        painter.setPen(QPen(_with_alpha(VIOLET, 45), 7, Qt.SolidLine, Qt.RoundCap))
+        painter.setPen(QPen(_with_alpha(VIOLET, 70), 10, Qt.SolidLine, Qt.RoundCap))
         painter.drawPath(path)
-        painter.setPen(QPen(LIME if compact else CYAN, 1.6, Qt.SolidLine, Qt.RoundCap))
+        painter.setPen(QPen(LIME if compact else CYAN, 2.4, Qt.SolidLine, Qt.RoundCap))
         painter.drawPath(path)
 
         if not compact:

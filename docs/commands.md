@@ -88,7 +88,9 @@ by `AudioMonitor`, which taps the final mixed block in the playback thread —
 waveform, FFT spectrum and L/R phase are real measurements, not a canned
 animation. The controls call `Pipeline.set_manual_bpm()`,
 `set_temperature()`, `set_master_gain()` and `set_scenario()` directly while the
-session runs. Shortcuts: `Space` start/stop, `F` fullscreen, `Q` quit.
+session runs. The session starts automatically on launch (the scope shows an
+animated standby sweep until the first audio block arrives), so it never opens
+on a dead-looking display. Shortcuts: `Space` start/stop, `F` fullscreen, `Q` quit.
 
 Qt snapshots are delivered with PyQt signals from a worker thread; the GUI
 thread never runs inference. Closing the window stops the pipeline cleanly and

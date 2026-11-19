@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 
+from PyQt5.QtCore import QTimer
 from PyQt5.QtWidgets import QApplication
 
 from diastole.config import RuntimeConfig
@@ -67,6 +68,7 @@ def run_gui(
     use_reference: bool = True,
     connection: str = "simulated",
     style: str | None = None,
+    auto_start: bool = True,
 ) -> int:
     """Open the Qt console and run one session. Returns the Qt exit code."""
 
@@ -85,4 +87,9 @@ def run_gui(
         style=style,
     )
     window.showFullScreen()
+    # The terminal dashboard used to start on launch. Keep that behaviour: a
+    # blank scope on open reads as "broken", so kick off the session once the
+    # window has had a chance to paint. The user can still Stop / restart.
+    if auto_start:
+        QTimer.singleShot(250, window.controller.start)
     return int(app.exec_())
