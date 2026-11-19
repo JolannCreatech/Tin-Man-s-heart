@@ -99,12 +99,14 @@ state and WAV are never restarted.
   engine panel. `--connection garmin` simply preselects `Garmin` on launch.
 - **Performance pad** (left): eight large, titled pads — Techno, Acoustic,
   Rock, RnB, Pop, Hip hop, Jazz and Metal. Click one (or press `1`–`8`) to change
-  the style of the music **MRT2 generates**: the pad only swaps the MusicCoCa
-  style prompt fed to MRT2 on the next frames. It never touches the heartbeat,
-  the BPM mapping or any gain — the boum-boums follow the heart rate alone and
-  their level is set by the `BOUM // HEART` slider. With `--no-reference` or
-  `--mock` there is no text conditioning, so pads only update the readout.
-  The selected pad lights up and the `STYLE` readout follows it.
+  the style of the music: the pad swaps the instrument palette of the
+  accompaniment/percussion voices (upright bass for acoustic/jazz, plucked leads
+  for rock/metal, softer brushed percussion, brighter or darker tone, drive) and
+  swaps the MusicCoCa prompt fed to MRT2 on the next frames. New notes use the
+  new instruments immediately; voices already ringing finish naturally. It never
+  touches the heartbeat, the BPM mapping or any gain — the boum-boums follow the
+  heart rate alone and their level is set by the `BOUM // HEART` slider. The
+  selected pad lights up and the `STYLE` readout follows it.
 - **Spectrum** (centre): a narrower 64-band real-time FFT analyser with a CRT
   grid and gradient bars. It reads the final mixed block after the heartbeat,
   accompaniment and limiter, so what you see is what you hear.

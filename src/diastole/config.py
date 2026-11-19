@@ -113,7 +113,7 @@ class ReferenceConfig:
         "sparse minor piano stabs, dark atmospheric pads, restrained percussion, "
         "nocturnal, instrumental, no vocals, no acoustic guitar, no cheerful melody"
     )
-    text_style_blend: float = 0.62  # 0 = audio only, 1 = text only
+    text_style_blend: float = 0.80  # 0 = audio only, 1 = text only
     text_style_seed: int = 0
     midi_render_seconds: float = 48.0
     midi_render_cache: Path = DEFAULT_CACHE_DIR / "reference"

@@ -196,6 +196,7 @@ def test_pipeline_live_style_switch(tmp_path) -> None:
     assert snap["heartbeat_gain"] == pytest.approx(1.6)
     assert snap["master_gain"] == pytest.approx(0.55)
     assert pipeline.layers is not None
+    assert pipeline.layers.style is preset
     assert pipeline.layers.mixer.gain_heart.target == pytest.approx(1.6)
     with pytest.raises(ValueError, match="Unknown style"):
         pipeline.set_style("disco")

@@ -395,6 +395,14 @@ class RealtimeLayers:
         self.accompaniment = AccompanimentSynth(sample_rate)
         self.percussion = AccompanimentSynth(sample_rate)
         self.mixer = LayerMixer(self.mix_config, sample_rate)
+        # The active style swaps the instrument palette of these two buses.
+        # The heartbeat synth and every mixer gain stay untouched.
+        self.style: object | None = None
+
+    def set_style_preset(self, preset: object | None) -> None:
+        """Use ``preset`` for newly scheduled accompaniment/percussion voices."""
+
+        self.style = preset
 
     def set_bpm(self, bpm: float) -> None:
         self.heartbeat.set_bpm(bpm)
@@ -407,7 +415,9 @@ class RealtimeLayers:
         target = (
             self.percussion if kind in self.PERCUSSION_KINDS else self.accompaniment
         )
-        target.add(start_sample, kind, pitch, duration, velocity)
+        target.add(
+            start_sample, kind, pitch, duration, velocity, timbre=self.style
+        )
 
     def clear(self) -> None:
         self.accompaniment.clear()

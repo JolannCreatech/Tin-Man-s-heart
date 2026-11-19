@@ -41,8 +41,12 @@ class AccompanimentSynth:
         pitch: int,
         duration: float,
         velocity: float,
+        *,
+        timbre: object | None = None,
     ) -> None:
-        wave = render_voice(kind, pitch, duration, velocity, self.sample_rate)
+        wave = render_voice(
+            kind, pitch, duration, velocity, self.sample_rate, timbre=timbre
+        )
         start = int(start_sample)
         with self._lock:
             index = bisect.bisect_left(self._starts, start)

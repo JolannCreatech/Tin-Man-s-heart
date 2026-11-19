@@ -30,6 +30,7 @@ from diastole.music.midi_render import (
     render_arrangement,
     render_voice,
 )
+from diastole.music.styles import STYLE_BY_KEY
 
 
 def test_midi_analysis_localises_song() -> None:
@@ -117,6 +118,38 @@ def test_percussion_voices_are_level_calibrated() -> None:
         assert 0.0 < loud_peak <= 1.0
         # Same waveform shape, so half velocity is exactly half the peak.
         assert abs(soft_peak / loud_peak - 0.5) < 1e-3
+
+
+def test_style_timbre_changes_the_instrument_and_keeps_the_level() -> None:
+    # A style pad must change what the listener hears, not just the MRT2 prompt.
+    plain = render_voice("stab", 60, 0.3, 0.8, 48000)
+    metal = render_voice(
+        "stab", 60, 0.3, 0.8, 48000, timbre=STYLE_BY_KEY["metal"]
+    )
+    acoustic = render_voice(
+        "stab", 60, 0.3, 0.8, 48000, timbre=STYLE_BY_KEY["acoustic"]
+    )
+    assert not np.allclose(plain, metal)
+    assert not np.allclose(metal, acoustic)
+    base_peak = float(np.max(np.abs(plain)))
+    for wave in (metal, acoustic):
+        peak = float(np.max(np.abs(wave)))
+        assert 0.5 < peak / base_peak < 1.5
+
+
+def test_style_palette_reaches_the_accompaniment_and_percussion_buses() -> None:
+    layers = RealtimeLayers()
+    preset = STYLE_BY_KEY["acoustic"]
+    layers.set_style_preset(preset)
+    assert layers.style is preset
+    layers.add_accompaniment(0, "stab", 60, 0.2, 0.8)
+    layers.add_accompaniment(0, "snare", 38, 0.1, 0.8)
+    # The preset swaps a stab for a plucked lead and a snare for a tom, while
+    # the heartbeat synth and the mixer gains are untouched.
+    assert layers.accompaniment.pending == 1
+    assert layers.percussion.pending == 1
+    assert layers.mixer.config.heartbeat_gain == layers.mix_config.heartbeat_gain
+    assert layers.heartbeat.bpm == 60.0
 
 
 def test_house_progression_is_a_stable_four_bar_cycle() -> None:

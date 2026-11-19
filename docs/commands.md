@@ -71,7 +71,7 @@ uv run diastole run --no-gui                # force the terminal dashboard
 | `--conditioning midi\|audio` | condition MRT2 on the MIDI render (default) or MP3 |
 | `--style-mode fixed\|drift\|loop` | how the MusicCoCa window advances |
 | `--style TEXT` | free-form MusicCoCa style/genre prompt (e.g. `rock`, `acoustic`, `electronic`); `--text-style` is an alias. Without it, the built-in dark-minor deep-house prompt is used unchanged. |
-| `--text-blend 0..1` | style-text blend weight (default 0.62) |
+| `--text-blend 0..1` | style-text blend weight (default 0.80; higher makes the style prompt dominate the reference audio) |
 | `--loop-bars N` | MIDI loop length (default 16) |
 | `--temperature`, `--top-k`, `--cfg-notes`, `--cfg-musiccoca`, `--cfg-drums` | MRT2 sampling/CFG controls |
 | `--model NAME` | model directory under `assets/magenta-rt-v2/models` |
@@ -103,13 +103,20 @@ The header has an `INPUT` selector just left of `FULLSCREEN`:
 
 The eight pads are `Techno`, `Acoustic`, `Rock`, `RnB`, `Pop`, `Hip hop`, `Jazz`
 and `Metal`. Clicking one (or pressing `1`–`8`) calls `Pipeline.set_style()`,
-which only swaps the MusicCoCa text prompt fed to MRT2 on the next frames. It
-does not touch the heartbeat, the BPM mapping or any mixer gain: the boum-boums
-come from the heart rate alone and their level is controlled by
+which swaps the MusicCoCa text prompt fed to MRT2 on the next frames **and**
+changes the instrument palette of the deterministic accompaniment and
+percussion voices: acoustic/jazz use plucked upright-style bass and softer
+brushed drums, rock/metal use overdriven leads and tighter snare/clap material,
+and each pad applies its own tone and drive. The swaps are level-normalised, so
+a pad changes the timbre rather than the volume. New notes use the new palette
+immediately; voices already ringing finish with their original instrument.
+The pads still do not touch the heartbeat, the BPM mapping or any mixer gain:
+the boum-boums come from the heart rate alone and their level is controlled by
 `BOUM // HEART`. All eight token caches are prepared at startup with a single
 MusicCoCa model load, so switching is immediate and never runs inference on the
-GUI thread. With `--no-reference` or `--mock` there is no text conditioning, so
-pads only update the readout. `--style rock` selects the matching pad on launch.
+GUI thread. The instrument change also works with `--no-reference` or `--mock`;
+only the text-conditioning part is absent there. `--style rock` selects the
+matching pad on launch.
 The controls call `Pipeline.set_manual_bpm()`, `set_temperature()`,
 `set_master_gain()`, `set_heartbeat_gain()`, `set_scenario()` and `set_style()`
 directly while the session runs. The session starts automatically on launch

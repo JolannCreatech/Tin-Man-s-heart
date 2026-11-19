@@ -256,6 +256,8 @@ class Pipeline:
         self._active_style: StylePreset | None = style_for_prompt(
             self.config.reference.text_style
         )
+        if self.layers is not None:
+            self.layers.set_style_preset(self._active_style)
         self._prefill_used = False
         self._prefill_seconds = 0.0
         self._prefill_load_seconds = 0.0
@@ -598,9 +600,12 @@ class Pipeline:
     def set_style(self, key: str) -> None:
         """Switch the live style pad (safe to call from the GUI thread).
 
-        Only the MusicCoCa prompt feeding MRT2 changes.  The heartbeat is driven
-        solely by the BPM/heart-rate mapping and every mixer gain is left alone,
-        so the pad cannot alter the boum-boums or the layer balance.
+        The MusicCoCa prompt feeding MRT2 changes together with the instrument
+        palette of the deterministic accompaniment/percussion voices.  New notes
+        use the new instruments immediately; voices already ringing finish with
+        the old ones.  The heartbeat is driven solely by the BPM/heart-rate
+        mapping and every mixer gain is left alone, so the pad cannot alter the
+        boum-boums or the layer balance.
         """
 
         name = str(key).strip().lower()
@@ -614,6 +619,8 @@ class Pipeline:
 
         with self._lock:
             self._active_style = preset
+            if self.layers is not None:
+                self.layers.set_style_preset(preset)
             self.config = dataclasses.replace(
                 self.config,
                 reference=dataclasses.replace(

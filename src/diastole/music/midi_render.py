@@ -450,6 +450,41 @@ def _fit_voice_peak(kind: str, wave: np.ndarray, velocity: float) -> np.ndarray:
     return wave
 
 
+_VOICE_BUILDERS = {
+    "bass": _bass_voice,
+    "pad": _pad_voice,
+    "lead": _lead_voice,
+    "ebass": _electronic_bass_voice,
+    "punchbass": _punch_bass_voice,
+    "stab": _stab_voice,
+    "sub": _sub_pad_voice,
+    "arp": _arp_voice,
+    "shimmer": _shimmer_voice,
+    "kick": _kick_voice,
+    "snare": _snare_voice,
+    "hat": _hat_voice,
+    "openhat": _open_hat_voice,
+    "shaker": _shaker_voice,
+    "tom": _tom_voice,
+    "clap": _clap_voice,
+}
+_NOMINAL_PEAKS: dict[tuple[str, int], float] = {}
+
+
+def _nominal_peak(kind: str, sample_rate: int) -> float:
+    """Reference peak of a voice kind, used to level style instrument swaps."""
+
+    key = (kind, int(sample_rate))
+    if key not in _NOMINAL_PEAKS:
+        n = max(1, int(round(0.25 * int(sample_rate))))
+        builder = _VOICE_BUILDERS.get(kind, _lead_voice)
+        wave = builder(60, n, int(sample_rate), 1.0)
+        _NOMINAL_PEAKS[key] = (
+            float(np.max(np.abs(wave))) if wave.size else 1.0
+        )
+    return _NOMINAL_PEAKS[key]
+
+
 def _add(buffer: np.ndarray, signal: np.ndarray, start: int) -> None:
     if signal.size == 0:
         return
@@ -919,44 +954,70 @@ def render_voice(
     duration: float,
     velocity: float,
     sample_rate: int,
+    *,
+    timbre: object | None = None,
 ) -> np.ndarray:
-    """Render one deterministic voice as a mono float32 buffer."""
+    """Render one deterministic voice as a mono float32 buffer.
+
+    ``timbre`` is an optional :class:`~diastole.music.styles.StylePreset`.  It
+    remaps the scheduled voice kind to another instrument and tints the result;
+    the original peak is restored afterwards, so a style changes the instrument
+    without changing the mix level.  With no timbre the rendering is unchanged.
+    """
 
     n = max(1, int(round(max(0.02, float(duration)) * int(sample_rate))))
     velocity = float(min(1.0, max(0.0, velocity)))
-    if kind == "bass":
+    voice = kind
+    if timbre is not None:
+        voice = timbre.voice_for(kind)  # type: ignore[attr-defined]
+    if voice == "bass":
         wave = _bass_voice(int(pitch), n, int(sample_rate), velocity)
-    elif kind == "pad":
+    elif voice == "pad":
         wave = _pad_voice(int(pitch), n, int(sample_rate), velocity)
-    elif kind == "ebass":
+    elif voice == "ebass":
         wave = _electronic_bass_voice(int(pitch), n, int(sample_rate), velocity)
-    elif kind == "punchbass":
+    elif voice == "punchbass":
         wave = _punch_bass_voice(int(pitch), n, int(sample_rate), velocity)
-    elif kind == "stab":
+    elif voice == "stab":
         wave = _stab_voice(int(pitch), n, int(sample_rate), velocity)
-    elif kind == "sub":
+    elif voice == "sub":
         wave = _sub_pad_voice(int(pitch), n, int(sample_rate), velocity)
-    elif kind == "shimmer":
+    elif voice == "shimmer":
         wave = _shimmer_voice(int(pitch), n, int(sample_rate), velocity)
-    elif kind == "arp":
+    elif voice == "arp":
         wave = _arp_voice(int(pitch), n, int(sample_rate), velocity)
-    elif kind == "kick":
+    elif voice == "kick":
         wave = _kick_voice(int(pitch), n, int(sample_rate), velocity)
-    elif kind == "snare":
+    elif voice == "snare":
         wave = _snare_voice(int(pitch), n, int(sample_rate), velocity)
-    elif kind == "hat":
+    elif voice == "hat":
         wave = _hat_voice(int(pitch), n, int(sample_rate), velocity)
-    elif kind == "openhat":
+    elif voice == "openhat":
         wave = _open_hat_voice(int(pitch), n, int(sample_rate), velocity)
-    elif kind == "shaker":
+    elif voice == "shaker":
         wave = _shaker_voice(int(pitch), n, int(sample_rate), velocity)
-    elif kind == "tom":
+    elif voice == "tom":
         wave = _tom_voice(int(pitch), n, int(sample_rate), velocity)
-    elif kind == "clap":
+    elif voice == "clap":
         wave = _clap_voice(int(pitch), n, int(sample_rate), velocity)
     else:
         wave = _lead_voice(int(pitch), n, int(sample_rate), velocity)
-    return _fit_voice_peak(kind, wave, velocity)
+
+    if timbre is not None:
+        if voice != kind:
+            # A swapped instrument must not change the perceived loudness of
+            # the part it replaces; level it against a nominal reference first.
+            source_peak = _nominal_peak(voice, int(sample_rate))
+            target_peak = _nominal_peak(kind, int(sample_rate))
+            if source_peak > 0.0:
+                wave = (wave * (target_peak / source_peak)).astype(np.float32)
+        peak = float(np.max(np.abs(wave))) if wave.size else 0.0
+        wave = timbre.colour(wave, int(sample_rate))  # type: ignore[attr-defined]
+        coloured_peak = float(np.max(np.abs(wave))) if wave.size else 0.0
+        if peak > 0.0 and coloured_peak > 0.0:
+            wave = (wave * (peak / coloured_peak)).astype(np.float32)
+
+    return _fit_voice_peak(voice, wave, velocity)
 
 
 def render_arrangement(

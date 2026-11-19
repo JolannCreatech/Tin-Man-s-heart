@@ -84,7 +84,7 @@ def _build_config(
     conditioning: str = "midi",
     style_mode: str = "fixed",
     text_style: str | None = None,
-    text_blend: float = 0.62,
+    text_blend: float = 0.80,
     loop_bars: int = 16,
 ) -> RuntimeConfig:
     engine = EngineConfig(
@@ -383,7 +383,7 @@ def main() -> None:
     default=None,
     help="Free-form MusicCoCa style/genre text, e.g. 'rock' (default: the built-in dark-minor prompt).",
 )
-@click.option("--text-blend", type=float, default=0.62, show_default=True)
+@click.option("--text-blend", type=float, default=0.80, show_default=True)
 @click.option("--loop-bars", type=int, default=16, show_default=True)
 def run(**kwargs: object) -> None:
     """Run a live heart-rate-conditioned session."""
