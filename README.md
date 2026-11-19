@@ -152,6 +152,28 @@ electronic eight-bar arrangement, with MRT2 providing a filtered atmosphere.
 the MRT2 noise gate, the groove and all model controls are exposed as run
 options; see `docs/commands.md`.
 
+## macOS .app packaging (prepared, not built here)
+
+PyInstaller is resolved on demand so the existing lockfile and development
+workflow stay unchanged:
+
+```bash
+scripts/first_launch.sh          # sync dev env, relink assets, check model files
+scripts/build_app.sh             # build dist/Diastole.app when needed
+scripts/clean.sh                 # remove packaging build outputs
+```
+
+`build_app.sh` calls `uv run --with 'pyinstaller>=6.10' pyinstaller`, so
+PyInstaller is only resolved when a build is actually requested. It places
+`music/` and `assets/` symlinks beside `Diastole.app` in `dist/`; the MRT2 weights stay in
+the external Magenta checkout through the existing `assets/magenta-rt-v2`
+symlinks and are never copied into the `.app`.
+
+The app resolves `assets/`, `music/`, `.cache/` and `outputs/` from the
+directory next to the `.app`. Set `DIASTOLE_RESOURCE_ROOT` to point at a
+different companion folder, or `MAGENTA_HOME` to use an external Magenta
+checkout directly. Development runs still resolve everything from the repo.
+
 ## Repository layout
 
 ```
@@ -159,7 +181,8 @@ src/diastole/     source package
 tests/            pytest suite
 docs/             architecture, commands, mapping, testing, limitations
 music/            reference audio and MIDI transcription
-scripts/          asset symlink helper
+scripts/          asset link, first-launch check and packaging helpers
+packaging/        PyInstaller spec and packaged app entry point
 assets/           symlinked Magenta models/resources (not in git)
 outputs/          generated sessions (git-ignored)
 ```

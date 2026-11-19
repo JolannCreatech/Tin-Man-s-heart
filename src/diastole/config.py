@@ -8,18 +8,47 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import sys
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
 # Repository / asset locations
 # ---------------------------------------------------------------------------
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_ASSETS = REPO_ROOT / "assets"
-DEFAULT_OUTPUT_DIR = REPO_ROOT / "outputs"
-DEFAULT_CACHE_DIR = REPO_ROOT / ".cache"
-REFERENCE_AUDIO = REPO_ROOT / "music" / "The Wizard Of Oz - If I Only Had A Heart.mp3"
-REFERENCE_MIDI = REPO_ROOT / "music" / "basic_pitch_transcription.mid"
+DEV_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def resolve_resource_root() -> Path:
+    """Find the root containing assets/, music/, outputs/ and .cache/.
+
+    In development this is the repository root.  A packaged macOS application
+    keeps those resources *outside* the .app, in the directory next to it (the
+    ``dist/`` folder produced by ``scripts/build_app.sh``).  Set
+    ``DIASTOLE_RESOURCE_ROOT`` to move that companion folder elsewhere.
+    """
+
+    override = os.environ.get("DIASTOLE_RESOURCE_ROOT")
+    if override:
+        return Path(override).expanduser().resolve()
+
+    if getattr(sys, "frozen", False):
+        executable = Path(sys.executable).resolve()
+        # .../Diastole.app/Contents/MacOS/Diastole -> .../dist
+        if len(executable.parents) >= 4 and executable.parents[2].name.endswith(".app"):
+            return executable.parents[3]
+        return executable.parent
+
+    return DEV_REPO_ROOT
+
+
+# Kept as an explicit alias for code that means "the source checkout".
+REPO_ROOT = DEV_REPO_ROOT
+RESOURCE_ROOT = resolve_resource_root()
+DEFAULT_ASSETS = RESOURCE_ROOT / "assets"
+DEFAULT_OUTPUT_DIR = RESOURCE_ROOT / "outputs"
+DEFAULT_CACHE_DIR = RESOURCE_ROOT / ".cache"
+REFERENCE_AUDIO = RESOURCE_ROOT / "music" / "The Wizard Of Oz - If I Only Had A Heart.mp3"
+REFERENCE_MIDI = RESOURCE_ROOT / "music" / "basic_pitch_transcription.mid"
 
 # ---------------------------------------------------------------------------
 # MRT2 constants (verified from the Magenta RealTime 2 source)
@@ -346,10 +375,12 @@ class RuntimeConfig:
 
 
 def ensure_magenta_home() -> Path:
-    """Point MAGENTA_HOME at this repository's symlinked assets by default.
+    """Point MAGENTA_HOME at the symlinked assets beside the app/repo.
 
     ``magenta_rt.paths`` reads the environment variable at import time, so this
     must run before importing magenta_rt.  The generation module does that.
+    An explicit MAGENTA_HOME still wins, which lets a packaged app use an
+    external Magenta checkout directly.
     """
 
     current = os.environ.get("MAGENTA_HOME")
