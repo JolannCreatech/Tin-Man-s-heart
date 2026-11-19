@@ -52,6 +52,12 @@ class HeartRateSensor(abc.ABC):
         with self._status_lock:
             self._status = status
 
+    @property
+    def manual_bpm(self) -> float | None:
+        """Current manual override, when the source supports one."""
+
+        return None
+
     @abc.abstractmethod
     def start(self) -> None:
         """Begin acquisition."""
@@ -88,6 +94,10 @@ class StaticSensor(HeartRateSensor):
         self._lock = threading.Lock()
         self._sample = PhysiologicalSample(bpm=bpm, timestamp=time.monotonic(), source="static")
         self._set_status(SensorStatus.CONNECTED)
+
+    @property
+    def manual_bpm(self) -> float | None:
+        return self._bpm
 
     def start(self) -> None:
         self._set_status(SensorStatus.CONNECTED)

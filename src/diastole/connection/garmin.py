@@ -115,6 +115,11 @@ class GarminHeartRateSensor(HeartRateSensor):
     def error(self) -> str | None:
         return self._error
 
+    @property
+    def manual_bpm(self) -> float | None:
+        with self._lock:
+            return self._manual_bpm
+
     def wait_until_ready(self, timeout: float | None = None) -> bool:
         """Wait for the first notification subscription or a connection error."""
 

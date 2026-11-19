@@ -21,6 +21,8 @@ dependencies = [
     "rich>=13.7",
     "click>=8.1",
     "bleak>=3.1.0",
+    # Qt desktop interface (fullscreen live console replacing the rich terminal dashboard).
+    "PyQt5>=5.15",
 ]
 
 [project.optional-dependencies]

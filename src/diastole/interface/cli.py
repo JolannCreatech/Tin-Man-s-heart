@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import sys
 import tempfile
 import threading
 import time
@@ -301,6 +302,11 @@ def main() -> None:
 @click.option("--no-reference", is_flag=True, help="Do not use the reference song.")
 @click.option("--no-dashboard", is_flag=True, help="Plain text instead of the live dashboard.")
 @click.option("--interactive", is_flag=True, help="Read bpm/scenario/stop commands from stdin.")
+@click.option(
+    "--gui/--no-gui",
+    default=None,
+    help="Open the fullscreen PyQt5 console (default when run from a terminal).",
+)
 @click.option("--buffer", "buffer_seconds", type=float, default=1.6, show_default=True)
 @click.option("--seed", type=int, default=7, show_default=True)
 @click.option("--temperature", type=float, default=1.1, show_default=True)
@@ -446,6 +452,24 @@ def run(**kwargs: object) -> None:
                 "correct (--garmin-address or GARMIN_HEART_RATE_ADDRESS)."
             )
         console.print("[green]Garmin heart-rate sensor connected.[/green]")
+
+    use_gui = kwargs["gui"]
+    if use_gui is None:
+        use_gui = sys.stdout.isatty()
+    if use_gui:
+        from diastole.ui import run_gui
+
+        raise SystemExit(
+            run_gui(
+                config,
+                sensor=sensor,
+                mock=bool(kwargs["mock"]),
+                use_reference=not kwargs["no_reference"],
+                connection=str(kwargs["connection"]),
+                style=kwargs["text_style"],
+            )
+        )
+
     _execute(
         config,
         session_name=None,

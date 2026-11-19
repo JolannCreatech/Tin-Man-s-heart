@@ -46,7 +46,12 @@ uv run diastole run --half-time                      # heavier, slower groove
 uv run diastole run --style rock                     # free-form MusicCoCa style prompt
 uv run diastole run --style acoustic                 # any genre/text you want
 uv run diastole run --connection garmin              # BPM from a Garmin BLE strap
+uv run diastole run --no-gui                         # force the old terminal dashboard
 ```
+
+`run` opens the fullscreen PyQt5 console when started from a terminal. Use
+`--gui` / `--no-gui` to force either mode. Scripts and tests without a TTY keep
+the terminal dashboard.
 
 While running interactively:
 
@@ -75,6 +80,24 @@ alias.
 `--no-audio` keeps the full generation and WAV recording but does not open an
 audio device. All heartbeat, harmony, percussion, MRT2 and mix options are
 listed in `docs/commands.md`.
+
+## Live console (Qt)
+
+The console opens fullscreen and is the normal way to drive `run`:
+
+- **Oscilloscope** (top-left): six glowing rolling traces for BPM, tempo,
+  arousal, density, note activity and drum energy.
+- **Control deck** (top-right): a big BPM readout, a **manual BPM slider**
+  (30–220), an `AUTO` checkbox to hand control back to the sensor, a
+  **model-temperature slider**, a master-gain slider and a scenario selector.
+  Moving the BPM slider automatically disables `AUTO`.
+- **Vital signs / Music / Engine** (bottom): every value formerly printed in
+  the terminal dashboard, plus live inference, buffer, output and style info.
+- Shortcuts: `Space` start/stop, `F` fullscreen toggle, `Q` quit.
+
+The sliders act on the running pipeline, so changes are heard in the next
+frames. Start with `uv run diastole run --mock --no-audio` to explore the UI
+without loading the model or opening an audio device.
 
 ## `dev`
 

@@ -66,7 +66,7 @@ bus so it can be mixed and ducked independently.
 | sensor | 4 Hz (simulated) or BLE notifications (Garmin) | Acquisition; timestamps each reading. `src/diastole/connection/` provides both sources through the same `HeartRateSensor` interface. |
 | generation | up to 25 Hz | Owns the MRT2 state, arranger/scheduler, synth voice scheduling, metrics and MIDI snapshots. |
 | playback | 20 ms blocks | Drains the ring buffer, renders heartbeat + accompaniment, mixes/limits, writes the device and the WAV. Never runs inference. |
-| CLI/dashboard | 5 Hz | Reads immutable snapshots, sends commands. |
+| CLI/dashboard | 5 Hz | Reads immutable snapshots, sends commands. With `--gui`, the Qt thread polls snapshots at ~16 Hz and sends slider/combo changes into the pipeline; it never runs inference. |
 
 - Ring buffer capacity: **1.6 s**. Target fill 85%; pre-roll fills at least
   0.75 s (19 frames at 40 ms) before the playback thread starts.

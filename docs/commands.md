@@ -30,6 +30,7 @@ uv run diastole run --style rock
 uv run diastole run --style "acoustic folk, warm guitar"
 uv run diastole run --connection garmin
 uv run diastole run --connection garmin --garmin-address AA:BB:CC:DD:EE:FF
+uv run diastole run --no-gui                # force the terminal dashboard
 ```
 
 | Option | Meaning |
@@ -45,6 +46,7 @@ uv run diastole run --connection garmin --garmin-address AA:BB:CC:DD:EE:FF
 | `--no-reference` | no MusicCoCa/prefill; masked style tokens |
 | `--no-dashboard` | plain text instead of the live dashboard |
 | `--interactive` | read `bpm` / `scenario` / `status` / `stop` from stdin |
+| `--gui` / `--no-gui` | force the fullscreen Qt console or the terminal dashboard (default: Qt when stdout is a TTY) |
 | `--buffer S` | ring buffer seconds (default 1.6) |
 | `--seed N` | scheduler/engine seed (default 7) |
 | `--mode legacy\|midi\|hybrid` | legacy timeline / MIDI accompaniment / MIDI + heartbeat (default hybrid) |
@@ -73,6 +75,21 @@ uv run diastole run --connection garmin --garmin-address AA:BB:CC:DD:EE:FF
 | `--loop-bars N` | MIDI loop length (default 16) |
 | `--temperature`, `--top-k`, `--cfg-notes`, `--cfg-musiccoca`, `--cfg-drums` | MRT2 sampling/CFG controls |
 | `--model NAME` | model directory under `assets/magenta-rt-v2/models` |
+
+### Fullscreen Qt console
+
+`--gui` (the default in an interactive terminal) replaces the rich terminal
+dashboard with `src/diastole/ui/`: a fullscreen window with a six-trace CRT-style
+scope, a BPM slider (30–220), an `AUTO` toggle that releases the manual BPM back
+to the sensor, a model-temperature slider, a master-gain slider, a scenario
+selector, and panels showing every metric from the old dashboard plus engine and
+session details. The controls call `Pipeline.set_manual_bpm()`,
+`set_temperature()`, `set_master_gain()` and `set_scenario()` directly while the
+session runs. Shortcuts: `Space` start/stop, `F` fullscreen, `Q` quit.
+
+Qt snapshots are delivered with PyQt signals from a worker thread; the GUI
+thread never runs inference. Closing the window stops the pipeline cleanly and
+still writes the WAV/MIDI/report.
 
 ### Garmin heart-rate input
 

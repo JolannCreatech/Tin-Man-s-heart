@@ -488,6 +488,32 @@ class Pipeline:
         if hasattr(self.sensor, "set_scenario"):
             self.sensor.set_scenario(scenario)  # type: ignore[attr-defined]
 
+    def set_temperature(self, temperature: float) -> None:
+        """Change the MRT2 sampling temperature for subsequent frames."""
+
+        value = float(temperature)
+        if not (0.05 <= value <= 2.5):
+            raise ValueError("Temperature must be between 0.05 and 2.5")
+        self.config = dataclasses.replace(
+            self.config,
+            engine=dataclasses.replace(self.config.engine, temperature=value),
+        )
+        engine = self.engine
+        if hasattr(engine, "config"):
+            engine.config = dataclasses.replace(engine.config, temperature=value)
+
+    def set_master_gain(self, gain: float) -> None:
+        """Set the smoothed master gain (no click, safe from the UI thread)."""
+
+        value = min(1.0, max(0.0, float(gain)))
+        self.config = dataclasses.replace(
+            self.config,
+            mix=dataclasses.replace(self.config.mix, master_gain=value),
+        )
+        if self.layers is not None:
+            self.layers.mix_config = self.config.mix
+            self.layers.mixer.gain_master.set(value)
+
     def snapshot(self) -> dict:
         snap = self.metrics.snapshot()
         snap.update(
@@ -503,6 +529,9 @@ class Pipeline:
                 "reference_error": self._reference_error,
                 "sensor_status": self.sensor.status.value,
                 "mode": self.mode,
+                "temperature": self.config.engine.temperature,
+                "master_gain": self.config.mix.master_gain,
+                "manual_bpm": getattr(self.sensor, "manual_bpm", None),
                 "heartbeat_beat": (
                     round(self.layers.heartbeat.beat, 2)
                     if self.layers is not None

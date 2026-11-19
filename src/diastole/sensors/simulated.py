@@ -110,6 +110,11 @@ class SimulatedHeartRateSensor(HeartRateSensor):
         with self._lock:
             return self._sample_count
 
+    @property
+    def manual_bpm(self) -> float | None:
+        with self._lock:
+            return self._manual_bpm
+
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return

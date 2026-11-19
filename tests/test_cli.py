@@ -32,6 +32,22 @@ def test_run_style_option(monkeypatch: pytest.MonkeyPatch) -> None:
     assert captured["config"].reference.text_style == "rock"  # type: ignore[attr-defined]
 
 
+def test_run_gui_flag_opens_qt_console(monkeypatch: pytest.MonkeyPatch) -> None:
+    from diastole import ui
+
+    seen: dict[str, object] = {}
+
+    def fake_run_gui(config: object, **kwargs: object) -> int:
+        seen.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(ui, "run_gui", fake_run_gui)
+    result = CliRunner().invoke(main, ["run", "--gui", "--mock"])
+    assert result.exit_code == 0
+    assert seen["mock"] is True
+    assert seen["connection"] == "simulated"
+
+
 def test_run_without_style_keeps_the_default() -> None:
     from diastole.config import ReferenceConfig
     from diastole.interface.cli import _build_config
