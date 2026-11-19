@@ -616,6 +616,15 @@ class Pipeline:
             )
         if preset is None:
             raise ValueError(f"Unknown style: {key!r}")
+        self._apply_style(preset.prompt, preset)
+
+    def reset_style(self) -> None:
+        """Return to the built-in default style without restarting the session."""
+
+        self._apply_style(cfg.ReferenceConfig().text_style, None)
+
+    def _apply_style(self, prompt: str, preset: StylePreset | None) -> None:
+        """Publish a new prompt and instrument palette atomically."""
 
         with self._lock:
             self._active_style = preset
@@ -623,9 +632,7 @@ class Pipeline:
                 self.layers.set_style_preset(preset)
             self.config = dataclasses.replace(
                 self.config,
-                reference=dataclasses.replace(
-                    self.config.reference, text_style=preset.prompt
-                ),
+                reference=dataclasses.replace(self.config.reference, text_style=prompt),
             )
 
         text_conditioning = (
@@ -634,14 +641,14 @@ class Pipeline:
         )
         if self._style_prepared and text_conditioning:
             try:
-                self.reference.activate_style(preset.prompt, progress=self.progress)
+                self.reference.activate_style(prompt, progress=self.progress)
             except Exception as exc:
                 self._reference_error = f"style switch failed: {type(exc).__name__}: {exc}"
                 self.progress(self._reference_error)
         else:
             # No text conditioning, or the session has not prepared tokens yet:
             # the prompt is stored and picked up on the next prepare() instead.
-            self.reference.set_text_style(preset.prompt)
+            self.reference.set_text_style(prompt)
 
     def set_temperature(self, temperature: float) -> None:
         """Change the MRT2 sampling temperature for subsequent frames."""

@@ -45,6 +45,7 @@ class SessionController(QObject):
         self._mock = bool(mock)
         self._use_reference = bool(use_reference)
         self._style: str | None = style
+        self._style_default_requested = False
         self._source = "garmin" if str(source).lower() == "garmin" else "manual"
         self._garmin_address = garmin_address
         self._scenario = config.scenario
@@ -106,11 +107,13 @@ class SessionController(QObject):
         except Exception as exc:  # surfaced to the UI, not to the terminal
             self.sessionFailed.emit(f"{type(exc).__name__}: {exc}")
             return
-        if self._style is not None:
-            try:
+        try:
+            if self._style is not None:
                 self._pipeline.set_style(self._style)
-            except Exception as exc:
-                self.log(f"Style not applied: {exc}")
+            elif self._style_default_requested:
+                self._pipeline.reset_style()
+        except Exception as exc:
+            self.log(f"Style not applied: {exc}")
         self._thread = threading.Thread(
             target=self._run, name="diastole-gui-session", daemon=True
         )
@@ -288,8 +291,18 @@ class SessionController(QObject):
         """Remember the pad choice and apply it to the current/next session."""
 
         self._style = str(style)
+        self._style_default_requested = False
         if self._pipeline is not None:
             self._pipeline.set_style(self._style)
+
+    @pyqtSlot()
+    def reset_style(self) -> None:
+        """Leave every pad and return to the built-in style, live if running."""
+
+        self._style = None
+        self._style_default_requested = True
+        if self._pipeline is not None:
+            self._pipeline.reset_style()
 
     @pyqtSlot(float)
     def set_temperature(self, temperature: float) -> None:

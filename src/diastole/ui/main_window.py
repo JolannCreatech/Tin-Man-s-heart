@@ -22,7 +22,12 @@ from PyQt5.QtWidgets import (
 )
 
 from diastole.config import RuntimeConfig
-from diastole.music.styles import STYLE_BY_KEY, STYLE_PRESETS, style_for_prompt
+from diastole.music.styles import (
+    DEFAULT_STYLE_LABEL,
+    STYLE_BY_KEY,
+    STYLE_PRESETS,
+    style_for_prompt,
+)
 from diastole.sensors.base import HeartRateSensor
 from diastole.sensors.simulated import SCENARIOS
 
@@ -142,7 +147,7 @@ class MainWindow(QMainWindow):
         self._style_label = (
             initial_style.label
             if initial_style
-            else ("built-in dark-minor" if not style else style)
+            else (DEFAULT_STYLE_LABEL if not style else style)
         )
         self.controller = SessionController(
             config,
@@ -190,7 +195,7 @@ class MainWindow(QMainWindow):
         root.addLayout(grid, 1)
 
     def _build_style_pad(self) -> QGroupBox:
-        """Eight checkable pads, one per MusicCoCa style prompt."""
+        """Eight checkable pads; clicking the active pad clears it."""
 
         panel = _panel("PERFORMANCE PAD // STYLE", VIOLET)
         layout = QVBoxLayout(panel)
@@ -229,7 +234,11 @@ class MainWindow(QMainWindow):
         return panel
 
     def _on_style_pad(self, key: str) -> None:
-        """Highlight one pad and push its prompt to the running pipeline."""
+        """Select a pad, or clear it when the active pad is clicked again."""
+
+        if key == self._active_style_key:
+            self._clear_style_pad()
+            return
 
         for name, button in self.style_buttons.items():
             button.setChecked(name == key)
@@ -239,6 +248,17 @@ class MainWindow(QMainWindow):
         self.style_status.setText(f"ACTIVE  //  {preset.label.upper()}")
         self._values["style"].setText(preset.label)
         self.controller.set_style(key)
+
+    def _clear_style_pad(self) -> None:
+        """Return the performance pad to the built-in default style."""
+
+        for button in self.style_buttons.values():
+            button.setChecked(False)
+        self._active_style_key = None
+        self._style_label = DEFAULT_STYLE_LABEL
+        self.style_status.setText(f"ACTIVE  //  {DEFAULT_STYLE_LABEL.upper()}")
+        self._values["style"].setText(DEFAULT_STYLE_LABEL)
+        self.controller.reset_style()
 
     def _build_scope_status(self) -> QHBoxLayout:
         row = QHBoxLayout()

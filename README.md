@@ -1,5 +1,5 @@
 # DIASTOLE
-
+![](<Interface.png>)
 Real-time music generation driven by a heartbeat and by the song
 *“If I Only Had a Heart”* (The Wizard of Oz), using **Magenta RealTime 2** on
 Apple Silicon.
@@ -106,7 +106,9 @@ state and WAV are never restarted.
   new instruments immediately; voices already ringing finish naturally. It never
   touches the heartbeat, the BPM mapping or any gain — the boum-boums follow the
   heart rate alone and their level is set by the `BOUM // HEART` slider. The
-  selected pad lights up and the `STYLE` readout follows it.
+  selected pad lights up and the `STYLE` readout follows it. Clicking the active
+  pad again clears it and returns live to the built-in dark-minor default (same
+  with keys `1`–`8`).
 - **Spectrum** (centre): a narrower 64-band real-time FFT analyser with a CRT
   grid and gradient bars. It reads the final mixed block after the heartbeat,
   accompaniment and limiter, so what you see is what you hear.

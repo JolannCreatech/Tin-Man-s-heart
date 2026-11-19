@@ -78,6 +78,8 @@ class StylePreset:
         return x
 
 
+DEFAULT_STYLE_LABEL = "Built-in dark-minor"
+
 STYLE_PRESETS: tuple[StylePreset, ...] = (
     StylePreset(
         key="techno",

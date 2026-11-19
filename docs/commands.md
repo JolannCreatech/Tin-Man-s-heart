@@ -115,8 +115,10 @@ the boum-boums come from the heart rate alone and their level is controlled by
 `BOUM // HEART`. All eight token caches are prepared at startup with a single
 MusicCoCa model load, so switching is immediate and never runs inference on the
 GUI thread. The instrument change also works with `--no-reference` or `--mock`;
-only the text-conditioning part is absent there. `--style rock` selects the
-matching pad on launch.
+only the text-conditioning part is absent there. Clicking the active pad again
+(shortcut: the same `1`–`8` key) clears it and returns the running session to the
+built-in dark-minor default style. `--style rock` selects the matching pad on
+launch.
 The controls call `Pipeline.set_manual_bpm()`, `set_temperature()`,
 `set_master_gain()`, `set_heartbeat_gain()`, `set_scenario()` and `set_style()`
 directly while the session runs. The session starts automatically on launch

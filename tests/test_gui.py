@@ -13,13 +13,19 @@ import pytest  # noqa: E402
 from PyQt5.QtCore import QPoint  # noqa: E402
 from PyQt5.QtWidgets import QApplication, QPushButton  # noqa: E402
 
-from diastole.config import ArrangementConfig, AudioConfig, RuntimeConfig  # noqa: E402
+from diastole.config import (  # noqa: E402
+    ArrangementConfig,
+    AudioConfig,
+    ReferenceConfig,
+    RuntimeConfig,
+)
 from diastole.connection import GarminHeartRateSensor  # noqa: E402
-from diastole.music.styles import STYLE_BY_KEY  # noqa: E402
+from diastole.music.styles import DEFAULT_STYLE_LABEL, STYLE_BY_KEY  # noqa: E402
 from diastole.runtime.pipeline import Pipeline  # noqa: E402
 from diastole.sensors.base import SensorStatus, StaticSensor  # noqa: E402
 from diastole.sensors.simulated import SimulatedHeartRateSensor  # noqa: E402
 from diastole.ui import MainWindow, ScopeWidget  # noqa: E402
+from diastole.ui.controller import SessionController  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -198,6 +204,17 @@ def test_pipeline_live_style_switch(tmp_path) -> None:
     assert pipeline.layers is not None
     assert pipeline.layers.style is preset
     assert pipeline.layers.mixer.gain_heart.target == pytest.approx(1.6)
+
+    pipeline.reset_style()
+    snap = pipeline.snapshot()
+    assert snap["style"] == ReferenceConfig().text_style
+    assert snap["style_prompt"] == ReferenceConfig().text_style
+    assert pipeline.config.reference.text_style == ReferenceConfig().text_style
+    assert pipeline._active_style is None
+    assert pipeline.layers.style is None
+    assert pipeline.config.mix == before_mix
+    assert snap["heartbeat_gain"] == pytest.approx(1.6)
+    assert snap["master_gain"] == pytest.approx(0.55)
     with pytest.raises(ValueError, match="Unknown style"):
         pipeline.set_style("disco")
 
@@ -231,6 +248,9 @@ def test_style_switch_replaces_generation_tokens(tmp_path) -> None:
     pipeline.set_style("jazz")
     assert pipeline._style_tokens(0.0) == [2] * cfg.STYLE_TOKEN_COUNT
     assert seen == [STYLE_BY_KEY["techno"].prompt, STYLE_BY_KEY["jazz"].prompt]
+    pipeline.reset_style()
+    assert pipeline._style_tokens(0.0) == [3] * cfg.STYLE_TOKEN_COUNT
+    assert seen[-1] == ReferenceConfig().text_style
 
 
 def test_style_pads_are_left_of_the_spectrum_and_switch_the_pipeline(
@@ -261,7 +281,34 @@ def test_style_pads_are_left_of_the_spectrum_and_switch_the_pipeline(
     assert window.controller._style == "jazz"
     assert window._values["style"].text() == "Jazz"
     assert [key for key, b in window.style_buttons.items() if b.isChecked()] == ["jazz"]
+
+    # Clicking the active pad again clears it back to the built-in default.
+    window.style_buttons["jazz"].click()
+    assert window.controller._style is None
+    assert window.controller._style_default_requested is True
+    assert window._active_style_key is None
+    assert [key for key, b in window.style_buttons.items() if b.isChecked()] == []
+    assert window._values["style"].text() == DEFAULT_STYLE_LABEL
+    assert window.style_status.text() == f"ACTIVE  //  {DEFAULT_STYLE_LABEL.upper()}"
     window.close()
+
+
+def test_controller_reset_before_start_uses_builtin_style(
+    qt_app: QApplication, tmp_path
+) -> None:
+    base = _config(duration=0.4)
+    reference = dataclasses.replace(base.reference, text_style="custom launch prompt")
+    config = dataclasses.replace(base, reference=reference, output_dir=tmp_path)
+    controller = SessionController(
+        config, sensor=StaticSensor(70), mock=True, use_reference=False
+    )
+
+    controller.reset_style()
+    controller.start()
+    pipeline = controller.pipeline
+    assert pipeline is not None
+    assert pipeline.config.reference.text_style == ReferenceConfig().text_style
+    controller.shutdown()
 
 
 def test_window_builds_fullscreen(qt_app: QApplication) -> None:
@@ -528,6 +575,17 @@ def test_gui_session_streams_snapshots_and_controls(
     assert pipeline.config.reference.text_style == STYLE_BY_KEY["rock"].prompt
     assert window._values["style"].text() == "Rock"
     # The heartbeat stays where the user put it and follows BPM, not the style.
+    assert pipeline.config.mix.heartbeat_gain == pytest.approx(1.8)
+    assert pipeline.config.mix.master_gain == pytest.approx(0.37)
+
+    # Clicking Rock again returns the live session to the built-in style.
+    window.style_buttons["rock"].click()
+    _pump(qt_app, 0.05)
+    assert pipeline.config.reference.text_style == ReferenceConfig().text_style
+    assert pipeline._active_style is None
+    assert pipeline.layers is not None
+    assert pipeline.layers.style is None
+    assert window._values["style"].text() == DEFAULT_STYLE_LABEL
     assert pipeline.config.mix.heartbeat_gain == pytest.approx(1.8)
     assert pipeline.config.mix.master_gain == pytest.approx(0.37)
     window.close()
