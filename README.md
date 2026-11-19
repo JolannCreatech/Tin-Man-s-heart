@@ -43,6 +43,8 @@ uv run diastole run --scenario workout --duration 60
 uv run diastole run --bpm 120 --no-dashboard
 uv run diastole run --interactive                    # type bpm/scenario/stop
 uv run diastole run --half-time                      # heavier, slower groove
+uv run diastole run --style rock                     # free-form MusicCoCa style prompt
+uv run diastole run --style acoustic                 # any genre/text you want
 ```
 
 While running interactively:
@@ -53,6 +55,11 @@ scenario sudden
 status
 stop
 ```
+
+`--style TEXT` is a free-form prompt passed to MusicCoCa (e.g. `rock`,
+`acoustic`, `electronic`, `jazz in a smoky bar`). With no `--style`, the current
+dark-minor deep-house prompt is used unchanged. `--text-style` remains as an
+alias.
 
 `--no-audio` keeps the full generation and WAV recording but does not open an
 audio device. All heartbeat, harmony, percussion, MRT2 and mix options are

@@ -26,6 +26,8 @@ uv run diastole run --scenario workout --duration 60
 uv run diastole run --bpm 120 --no-dashboard
 uv run diastole run --interactive
 uv run diastole run --no-audio --duration 10 --out outputs/record_only
+uv run diastole run --style rock
+uv run diastole run --style "acoustic folk, warm guitar"
 ```
 
 | Option | Meaning |
@@ -62,7 +64,8 @@ uv run diastole run --no-audio --duration 10 --out outputs/record_only
 | `--mrt2-gate-threshold-db`, `--mrt2-gate-ratio`, `--mrt2-gate-release` | expander settings (defaults −26 dBFS, 4:1, 0.15 s) |
 | `--conditioning midi\|audio` | condition MRT2 on the MIDI render (default) or MP3 |
 | `--style-mode fixed\|drift\|loop` | how the MusicCoCa window advances |
-| `--text-style TEXT`, `--text-blend 0..1` | style text and its blend weight (default 0.62) |
+| `--style TEXT` | free-form MusicCoCa style/genre prompt (e.g. `rock`, `acoustic`, `electronic`); `--text-style` is an alias. Without it, the built-in dark-minor deep-house prompt is used unchanged. |
+| `--text-blend 0..1` | style-text blend weight (default 0.62) |
 | `--loop-bars N` | MIDI loop length (default 16) |
 | `--temperature`, `--top-k`, `--cfg-notes`, `--cfg-musiccoca`, `--cfg-drums` | MRT2 sampling/CFG controls |
 | `--model NAME` | model directory under `assets/magenta-rt-v2/models` |

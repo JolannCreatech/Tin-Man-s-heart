@@ -345,7 +345,13 @@ def main() -> None:
     default="fixed",
     show_default=True,
 )
-@click.option("--text-style", default=None, help="MusicCoCa style text (MIDI conditioning).")
+@click.option(
+    "--style",
+    "--text-style",
+    "text_style",
+    default=None,
+    help="Free-form MusicCoCa style/genre text, e.g. 'rock' (default: the built-in dark-minor prompt).",
+)
 @click.option("--text-blend", type=float, default=0.62, show_default=True)
 @click.option("--loop-bars", type=int, default=16, show_default=True)
 def run(**kwargs: object) -> None:
