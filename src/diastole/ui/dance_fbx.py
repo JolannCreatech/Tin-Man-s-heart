@@ -1,0 +1,663 @@
+"""Minimal binary FBX reader for the bundled dance clip.
+
+The supplied asset is a binary Kaydara FBX (version 7700).  Instead of adding
+an FBX SDK, a converter or a second application, this module reads just enough
+of that format to obtain:
+
+* the skinned mesh vertices and polygon indices,
+* the skin clusters (bone bind matrices and vertex weights),
+* the model hierarchy and local transforms, and
+* the animation curves of the dance take.
+
+The original ``.fbx`` is read in place.  Nothing is converted, renamed or
+copied, and no texture or material data is used.  A small QPainter renderer in
+:mod:`diastole.ui.dance` turns the resulting vertices into a black silhouette.
+"""
+
+from __future__ import annotations
+
+import bisect
+import math
+import struct
+import zlib
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Sequence
+
+import numpy as np
+
+from diastole.config import RESOURCE_ROOT
+
+# Mixamo FBX files export time in 1/153953860000 s units.  The asset also has
+# 459 baked keys over 705108678800 units (4.58 s at this rate).
+_TICKS_PER_SECOND = 153_953_860_000
+_IDENTITY_BONE = "__diastole_identity__"
+_ZERO3 = (0.0, 0.0, 0.0)
+_ONE3 = (1.0, 1.0, 1.0)
+
+# The directory name in the brief is ``3D_assests``; the supplied directory is
+# ``3D_assets``.  Both are checked so the documented path and the real path work.
+_ASSET_DIRNAMES = ("3D_assets", "3D_assests")
+
+_Float3 = tuple[float, float, float]
+
+
+# ---------------------------------------------------------------------------
+# FBX node reader
+# ---------------------------------------------------------------------------
+
+
+class _Reader:
+    """Cursor over the binary FBX byte buffer."""
+
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+        self.pos = 0
+        version = struct.unpack_from("<I", data, 23)[0]
+        self.long_headers = version >= 7500
+
+    def take(self, count: int) -> bytes:
+        chunk = self.data[self.pos : self.pos + count]
+        self.pos += count
+        return chunk
+
+    def u8(self) -> int:
+        return self.take(1)[0]
+
+    def u16(self) -> int:
+        return struct.unpack("<H", self.take(2))[0]
+
+    def u32(self) -> int:
+        return struct.unpack("<I", self.take(4))[0]
+
+    def u64(self) -> int:
+        return struct.unpack("<Q", self.take(8))[0]
+
+    def i32(self) -> int:
+        return struct.unpack("<i", self.take(4))[0]
+
+    def i64(self) -> int:
+        return struct.unpack("<q", self.take(8))[0]
+
+    def f32(self) -> float:
+        return struct.unpack("<f", self.take(4))[0]
+
+    def f64(self) -> float:
+        return struct.unpack("<d", self.take(8))[0]
+
+    def string(self) -> str:
+        return self.take(self.u32()).decode("utf-8", "replace")
+
+    def array(self, subtype: str) -> list[float]:
+        count = self.u32()
+        encoding = self.u32()
+        length = self.u32()
+        blob = self.take(length)
+        if encoding == 1:
+            blob = zlib.decompress(blob)
+        fmt = {"f": "f", "d": "d", "i": "i", "l": "q", "b": "B"}[subtype]
+        width = struct.calcsize(fmt)
+        return list(struct.unpack("<" + fmt * count, blob[: count * width]))
+
+    def prop(self) -> Any:
+        code = chr(self.u8())
+        # Uppercase codes are scalars in the exporter used by this asset;
+        # lowercase numeric codes introduce an array header.
+        if code == "Y":
+            return self.u16()
+        if code == "I":
+            return self.i32()
+        if code == "F":
+            return self.f32()
+        if code == "D":
+            return self.f64()
+        if code == "L":
+            return self.i64()
+        if code in ("B", "C"):
+            return self.u8() != 0
+        if code == "S":
+            return self.string()
+        if code == "R":
+            return self.take(self.u32())
+        if code in "fdilb":
+            return self.array(code)
+        if code == "a":
+            return self.array(chr(self.u8()))
+        raise ValueError(f"unsupported FBX property code {code!r} at byte {self.pos}")
+
+    def node(self) -> tuple[str, list[Any], list[Any]] | None:
+        if self.long_headers:
+            end = self.u64()
+            prop_count = self.u64()
+            prop_len = self.u64()
+        else:
+            end = self.u32()
+            prop_count = self.u32()
+            prop_len = self.u32()
+        name_len = self.u8()
+        if end == 0:
+            return None
+        name = self.take(name_len).decode("ascii", "replace")
+        props = [self.prop() for _ in range(prop_count)]
+        children: list[Any] = []
+        while self.pos < end:
+            child = self.node()
+            if child is not None:
+                children.append(child)
+        return name, props, children
+
+
+def _parse_nodes(path: Path) -> list[Any]:
+    data = path.read_bytes()
+    reader = _Reader(data)
+    reader.pos = 27  # 23-byte magic + 4-byte version
+    roots: list[Any] = []
+    while reader.pos < len(data):
+        node = reader.node()
+        if node is None:
+            break
+        roots.append(node)
+    return roots
+
+
+def _find(nodes: Sequence[Any], name: str) -> list[Any]:
+    return [node for node in nodes if node[0] == name]
+
+
+def _child(node: Any, name: str) -> Any | None:
+    for item in node[2]:
+        if item[0] == name:
+            return item
+    return None
+
+
+def _value(node: Any, name: str) -> Any | None:
+    item = _child(node, name)
+    return item[1][0] if item and item[1] else None
+
+
+def _clean(name: str) -> str:
+    return name.split("\x00")[0]
+
+
+# ---------------------------------------------------------------------------
+# Public data model
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Curve:
+    times: np.ndarray
+    values: np.ndarray
+
+    def at(self, tick: float) -> float:
+        times = self.times
+        values = self.values
+        index = bisect.bisect_right(times, tick) - 1
+        if index < 0:
+            return float(values[0])
+        if index >= len(times) - 1:
+            return float(values[-1])
+        span = int(times[index + 1]) - int(times[index])
+        if span <= 0:
+            return float(values[index])
+        alpha = (float(tick) - float(times[index])) / span
+        return float(values[index] * (1.0 - alpha) + values[index + 1] * alpha)
+
+
+@dataclass(frozen=True)
+class _Model:
+    name: str
+    props: dict[str, _Float3]
+    parent: str | None
+
+
+@dataclass(frozen=True)
+class _Mesh:
+    vertices: np.ndarray
+    polygons: tuple[tuple[int, ...], ...]
+    bone_indices: np.ndarray
+    weights: np.ndarray
+    bind_matrix: np.ndarray
+    mesh_model: str
+
+
+@dataclass(frozen=True)
+class DanceClip:
+    """One skinned mesh plus one looping animation, ready for QPainter."""
+
+    name: str
+    mesh: _Mesh
+    models: dict[str, _Model]
+    channels: dict[str, dict[str, dict[str, _Curve]]]
+    bone_names: tuple[str, ...]
+    inverse_bind: tuple[np.ndarray, ...]
+    start_tick: int
+    end_tick: int
+    bounds: tuple[float, float, float, float]
+
+    @property
+    def duration_ticks(self) -> int:
+        return self.end_tick - self.start_tick
+
+    @property
+    def duration_seconds(self) -> float:
+        return self.duration_ticks / _TICKS_PER_SECOND
+
+    @property
+    def ticks_per_second(self) -> int:
+        return _TICKS_PER_SECOND
+
+    @property
+    def animation_names(self) -> tuple[str, ...]:
+        return (self.name,)
+
+    def loop_tick(self, tick: float) -> float:
+        """Wrap an absolute tick into this clip's clean loop."""
+
+        span = self.duration_ticks
+        if span <= 0:
+            return float(self.start_tick)
+        return self.start_tick + (float(tick) - self.start_tick) % span
+
+    def pose(self, tick: float) -> np.ndarray:
+        """Return world-space vertices for ``tick`` as an ``(N, 3)`` array."""
+
+        tick = self.loop_tick(tick)
+        globals_m = _global_matrices(self, tick)
+        deltas = np.stack(
+            [
+                globals_m[name] @ inverse
+                for name, inverse in zip(self.bone_names, self.inverse_bind)
+            ]
+        )
+        mesh = self.mesh
+        homogeneous = np.concatenate(
+            [mesh.vertices, np.ones((len(mesh.vertices), 1), dtype=np.float32)], axis=1
+        )
+        total = np.zeros_like(homogeneous, dtype=np.float64)
+        for slot in range(mesh.bone_indices.shape[1]):
+            transform = deltas[mesh.bone_indices[:, slot]]
+            transformed = np.einsum("nij,nj->ni", transform, homogeneous)
+            total += transformed * mesh.weights[:, slot : slot + 1]
+        deformed = (np.linalg.inv(mesh.bind_matrix) @ total.T).T
+        final = (globals_m.get(mesh.mesh_model, np.eye(4)) @ deformed.T).T
+        return final[:, :3].astype(np.float32, copy=False)
+
+
+# ---------------------------------------------------------------------------
+# Matrix helpers
+# ---------------------------------------------------------------------------
+
+
+def _euler(values: Sequence[float]) -> np.ndarray:
+    """Column-vector XYZ Euler rotation used by the Mixamo FBX exporter."""
+
+    matrix = np.eye(4, dtype=np.float64)
+    for axis, degrees in zip("XYZ", values):
+        theta = math.radians(float(degrees))
+        cosine, sine = math.cos(theta), math.sin(theta)
+        if axis == "X":
+            rotation = np.array(
+                [[1, 0, 0, 0], [0, cosine, -sine, 0], [0, sine, cosine, 0], [0, 0, 0, 1]],
+                dtype=np.float64,
+            )
+        elif axis == "Y":
+            rotation = np.array(
+                [[cosine, 0, sine, 0], [0, 1, 0, 0], [-sine, 0, cosine, 0], [0, 0, 0, 1]],
+                dtype=np.float64,
+            )
+        else:
+            rotation = np.array(
+                [[cosine, -sine, 0, 0], [sine, cosine, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+                dtype=np.float64,
+            )
+        matrix = matrix @ rotation
+    return matrix
+
+
+def _matrix_from_fbx(values: Sequence[float]) -> np.ndarray:
+    """FBX stores 4x4 matrices row-major with translation in the last row."""
+
+    return np.asarray(values, dtype=np.float64).reshape(4, 4).T
+
+
+def _channel_value(
+    model: _Model,
+    channels: dict[str, dict[str, dict[str, _Curve]]],
+    prop: str,
+    default: _Float3,
+    tick: float,
+) -> _Float3:
+    axes = channels.get(model.name, {}).get(prop)
+    if not axes:
+        return default
+    return tuple(
+        axes[axis].at(tick) if axis in axes else default[index]
+        for index, axis in enumerate("XYZ")
+    )
+
+
+def _local_matrix(model: _Model, channels: dict[str, dict[str, dict[str, _Curve]]], tick: float) -> np.ndarray:
+    translation = _channel_value(model, channels, "Lcl Translation", model.props.get("Lcl Translation", _ZERO3), tick)
+    rotation = _channel_value(model, channels, "Lcl Rotation", model.props.get("Lcl Rotation", _ZERO3), tick)
+    scale = _channel_value(model, channels, "Lcl Scaling", model.props.get("Lcl Scaling", _ONE3), tick)
+
+    transform = np.eye(4, dtype=np.float64)
+    transform[:3, 3] = translation
+    pre = _euler(model.props.get("PreRotation", _ZERO3))
+    spin = _euler(rotation)
+    post = _euler(model.props.get("PostRotation", _ZERO3))
+    scaling = np.diag([scale[0], scale[1], scale[2], 1.0])
+    return transform @ pre @ spin @ post @ scaling
+
+
+def _global_matrices(clip: DanceClip, tick: float) -> dict[str, np.ndarray]:
+    result: dict[str, np.ndarray] = {}
+
+    def walk(name: str) -> np.ndarray:
+        if name in result:
+            return result[name]
+        model = clip.models[name]
+        local = _local_matrix(model, clip.channels, tick)
+        parent = model.parent
+        world = local if parent is None or parent not in clip.models else walk(parent) @ local
+        result[name] = world
+        return world
+
+    for name in clip.models:
+        walk(name)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Asset discovery and loading
+# ---------------------------------------------------------------------------
+
+
+def find_clip_path() -> Path | None:
+    """Find the supplied FBX without modifying or copying it."""
+
+    for dirname in _ASSET_DIRNAMES:
+        directory = RESOURCE_ROOT / dirname
+        if not directory.is_dir():
+            continue
+        candidates = sorted(
+            path for path in directory.iterdir() if path.suffix.lower() == ".fbx"
+        )
+        if candidates:
+            return candidates[0]
+    return None
+
+
+@lru_cache(maxsize=4)
+def load_clip(path: Path) -> DanceClip:
+    """Load one FBX file into an immutable, reusable dance clip."""
+
+    path = Path(path)
+    roots = _parse_nodes(path)
+    objects = _find(roots, "Objects")[0][2]
+    connections = _find(roots, "Connections")[0][2]
+    by_id = {obj[1][0]: obj for obj in objects if obj[1]}
+
+    outgoing: dict[int, list[tuple[str, int, list[Any]]]] = {}
+    incoming: dict[int, list[tuple[str, int, list[Any]]]] = {}
+    for conn in connections:
+        kind, source, destination, *extra = conn[1]
+        outgoing.setdefault(source, []).append((kind, destination, extra))
+        incoming.setdefault(destination, []).append((kind, source, extra))
+
+    # -- models ------------------------------------------------------------
+    model_names = {obj[1][0]: _clean(obj[1][1]) for obj in objects if obj[0] == "Model"}
+    models: dict[str, _Model] = {}
+    for obj in objects:
+        if obj[0] != "Model":
+            continue
+        name = model_names[obj[1][0]]
+        props: dict[str, _Float3] = {}
+        properties = _child(obj, "Properties70")
+        if properties:
+            for item in properties[2]:
+                values = item[1]
+                numbers = [
+                    float(number)
+                    for number in values[4:]
+                    if isinstance(number, (int, float)) and not isinstance(number, bool)
+                ]
+                if len(numbers) >= 3:
+                    props[str(values[0])] = (numbers[0], numbers[1], numbers[2])
+        parent = None
+        for connection in connections:
+            kind, source, destination, *_ = connection[1]
+            if kind == "OO" and source == obj[1][0] and destination in model_names:
+                parent = model_names[destination]
+                break
+        models[name] = _Model(name=name, props=props, parent=parent)
+    models[_IDENTITY_BONE] = _Model(_IDENTITY_BONE, {}, None)
+
+    # -- animation ---------------------------------------------------------
+    curves: dict[int, _Curve] = {}
+    for obj in objects:
+        if obj[0] != "AnimationCurve":
+            continue
+        times = _value(obj, "KeyTime")
+        values = _value(obj, "KeyValueFloat")
+        if times and values:
+            curves[obj[1][0]] = _Curve(
+                times=np.asarray(times, dtype=np.int64),
+                values=np.asarray(values, dtype=np.float64),
+            )
+
+    layer_id = None
+    stack_name = None
+    for obj in objects:
+        if obj[0] == "AnimationStack" and "mixamo" in _clean(obj[1][1]).lower():
+            stack_name = _clean(obj[1][1])
+            for connection in connections:
+                kind, source, destination, *_ = connection[1]
+                if kind == "OO" and source != obj[1][0] and destination == obj[1][0]:
+                    if by_id.get(source, (None,))[0] == "AnimationLayer":
+                        layer_id = source
+                        break
+            break
+    if layer_id is None:
+        for obj in objects:
+            if obj[0] != "AnimationLayer":
+                continue
+            if any(
+                kind == "OO" and by_id.get(source, (None,))[0] == "AnimationCurveNode"
+                for kind, source, _, *_ in incoming.get(obj[1][0], [])
+            ):
+                stack_name = _clean(obj[1][1])
+                layer_id = obj[1][0]
+                break
+    if layer_id is None or not curves:
+        raise ValueError(f"{path.name} does not contain a usable animation layer")
+
+    channels: dict[str, dict[str, dict[str, _Curve]]] = {}
+    used: list[_Curve] = []
+    for obj in objects:
+        if obj[0] != "AnimationCurveNode":
+            continue
+        node_id = obj[1][0]
+        if not any(
+            kind == "OO" and destination == layer_id
+            for kind, destination, _ in outgoing.get(node_id, [])
+        ):
+            continue
+        target = None
+        prop = None
+        for kind, destination, extra in outgoing.get(node_id, []):
+            if (
+                kind == "OP"
+                and destination in model_names
+                and extra
+                and str(extra[0]).startswith("Lcl ")
+            ):
+                target = model_names[destination]
+                prop = str(extra[0])
+                break
+        if target is None or prop is None:
+            continue
+        for kind, source, extra in incoming.get(node_id, []):
+            if (
+                kind != "OP"
+                or source not in curves
+                or not extra
+            ):
+                continue
+            axis = str(extra[0]).split("|")[-1]
+            if axis not in "XYZ":
+                continue
+            curve = curves[source]
+            channels.setdefault(target, {}).setdefault(prop, {})[axis] = curve
+            used.append(curve)
+    if not used:
+        raise ValueError(f"{path.name} animation layer has no translation/rotation curves")
+
+    start_tick = min(int(curve.times[0]) for curve in used)
+    end_tick = max(int(curve.times[-1]) for curve in used)
+
+    # -- geometry and skin -------------------------------------------------
+    geometries = [obj for obj in objects if obj[0] == "Geometry" and _value(obj, "Vertices")]
+    if not geometries:
+        raise ValueError(f"{path.name} does not contain a mesh")
+
+    def build_mesh(geometry: Any) -> tuple[_Mesh, dict[str, np.ndarray]]:
+        vertices = np.asarray(_value(geometry, "Vertices"), dtype=np.float32).reshape(-1, 3)
+        raw_indices = np.asarray(_value(geometry, "PolygonVertexIndex"), dtype=np.int32)
+        polygons: list[tuple[int, ...]] = []
+        current: list[int] = []
+        for index in raw_indices:
+            if index < 0:
+                current.append(int(~index))
+                polygons.append(tuple(current))
+                current = []
+            else:
+                current.append(int(index))
+
+        mesh_model = None
+        for kind, destination, _ in outgoing.get(geometry[1][0], []):
+            if kind == "OO" and destination in model_names:
+                mesh_model = model_names[destination]
+                break
+        if mesh_model is None:
+            mesh_model = _IDENTITY_BONE
+
+        skin_id = None
+        for kind, source, _ in incoming.get(geometry[1][0], []):
+            obj = by_id.get(source)
+            if kind == "OO" and obj and obj[0] == "Deformer" and obj[1][2] == "Skin":
+                skin_id = source
+                break
+        if skin_id is None:
+            raise ValueError(f"{path.name} geometry {geometry[1][1]!r} has no skin")
+
+        bind_matrix = None
+        links: dict[str, np.ndarray] = {}
+        influences: list[list[tuple[str, float]]] = [[] for _ in range(len(vertices))]
+        for kind, cluster_id, _ in incoming.get(skin_id, []):
+            cluster = by_id.get(cluster_id)
+            if kind != "OO" or not cluster or cluster[1][2] != "Cluster":
+                continue
+            bone_name = None
+            for parent_kind, source, _ in incoming.get(cluster_id, []):
+                if parent_kind == "OO" and source in model_names:
+                    bone_name = model_names[source]
+                    break
+            if bone_name is None:
+                continue
+            transform = _value(cluster, "Transform")
+            link = _value(cluster, "TransformLink")
+            if not transform or not link:
+                continue
+            if bind_matrix is None:
+                bind_matrix = _matrix_from_fbx(transform)
+            links[bone_name] = _matrix_from_fbx(link)
+            indices = _value(cluster, "Indexes")
+            weights = _value(cluster, "Weights")
+            if not indices or not weights:
+                continue
+            for vertex_index, weight in zip(indices, weights):
+                influences[int(vertex_index)].append((bone_name, float(weight)))
+        if bind_matrix is None:
+            raise ValueError(f"{path.name} geometry has no bind pose")
+
+        # Preserve the bone order from the clusters so array indices are stable.
+        bone_order = list(links)
+        identity_index = len(bone_order)
+        max_influences = max((len(item) for item in influences), default=0) or 1
+        bone_indices = np.zeros((len(vertices), max_influences), dtype=np.int32)
+        weight_array = np.zeros((len(vertices), max_influences), dtype=np.float32)
+        bone_lookup = {name: index for index, name in enumerate(bone_order)}
+        for vertex_index, items in enumerate(influences):
+            if not items:
+                bone_indices[vertex_index, 0] = identity_index
+                weight_array[vertex_index, 0] = 1.0
+                continue
+            for slot, (name, weight) in enumerate(items[:max_influences]):
+                bone_indices[vertex_index, slot] = bone_lookup.get(name, identity_index)
+                weight_array[vertex_index, slot] = weight
+        totals = weight_array.sum(axis=1, keepdims=True)
+        weight_array = np.divide(
+            weight_array, totals, out=np.zeros_like(weight_array), where=totals > 0
+        )
+
+        mesh = _Mesh(
+            vertices=vertices,
+            polygons=tuple(polygons),
+            bone_indices=bone_indices,
+            weights=weight_array,
+            bind_matrix=bind_matrix,
+            mesh_model=mesh_model,
+        )
+        return mesh, links
+
+    # The surface is the visible character; the second Mixamo mesh is the
+    # internal joint helper.  Pick the largest skinned geometry generically.
+    geometry = max(geometries, key=lambda item: len(_value(item, "Vertices")) // 3)
+    mesh, links = build_mesh(geometry)
+
+    bone_names = list(links)
+    inverse_bind: list[np.ndarray] = []
+    for name in bone_names:
+        inverse_bind.append(np.linalg.inv(links[name]))
+    inverse_bind.append(np.eye(4, dtype=np.float64))
+    bone_names.append(_IDENTITY_BONE)
+
+    clip = DanceClip(
+        name=stack_name or path.stem,
+        mesh=mesh,
+        models=models,
+        channels=channels,
+        bone_names=tuple(bone_names),
+        inverse_bind=tuple(inverse_bind),
+        start_tick=start_tick,
+        end_tick=end_tick,
+        bounds=(0.0, 0.0, 1.0, 1.0),
+    )
+
+    # A stable framing envelope avoids camera jitter during the dance.
+    min_x = min_y = float("inf")
+    max_x = max_y = float("-inf")
+    for sample in range(12):
+        tick = start_tick + clip.duration_ticks * sample / 11
+        points = clip.pose(tick)
+        min_x = min(min_x, float(points[:, 0].min()))
+        max_x = max(max_x, float(points[:, 0].max()))
+        min_y = min(min_y, float(points[:, 1].min()))
+        max_y = max(max_y, float(points[:, 1].max()))
+    object.__setattr__(clip, "bounds", (min_x, min_y, max_x, max_y))
+    return clip
+
+
+@lru_cache(maxsize=1)
+def load_default_clip() -> DanceClip:
+    """Load the one bundled dance clip; raises when the asset is absent."""
+
+    path = find_clip_path()
+    if path is None:
+        searched = ", ".join(str(RESOURCE_ROOT / name) for name in _ASSET_DIRNAMES)
+        raise FileNotFoundError(f"no .fbx dance asset found in {searched}")
+    return load_clip(path)

@@ -81,6 +81,23 @@ bus so it can be mixed and ducked independently.
 `was_audible` records whether a real output device was ever opened, so reports
 describe how the session played rather than only how it ended.
 
+## Dance visualizer
+
+The centre panel is now an ordinary `QWidget` (`ui/dance.py`) embedded in the
+same fullscreen `MainWindow`; there is no Blender window, renderer process or
+second GUI. `ui/dance_fbx.py` contains a small read-only binary FBX parser that
+loads `3D_assets/Snake Hip Hop Dance.fbx` in place. It extracts the skinned
+surface mesh, bone bind matrices/weights, hierarchy and animation curves. Each
+frame the clip computes world-space vertices with NumPy and `QPainter` fills
+the projected polygons with solid black over a restrained animated palette.
+No materials, textures, lights or shadows are used, and no asset is converted
+or duplicated.
+
+`DanceWidget` exposes `push()`, `set_phase()`, `set_speed()`, `set_animation()`
+and `animation_names()` as the extension points for future beat sync, BPM-driven
+speed and multiple clips. Phase 1 only plays the single bundled animation on a
+clean loop; audio snapshots are accepted but ignored by the motion.
+
 ## MRT2 integration
 
 `generation/engine.py` wraps the exported `.mlxfn` directly through MLX:

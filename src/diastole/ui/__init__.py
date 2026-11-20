@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from .app import run_gui
 from .controller import SessionController
+from .dance import DanceWidget
 from .main_window import MainWindow
-from .scope import ScopeWidget
 
-__all__ = ["MainWindow", "ScopeWidget", "SessionController", "run_gui"]
+__all__ = ["MainWindow", "DanceWidget", "SessionController", "run_gui"]

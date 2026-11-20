@@ -24,7 +24,7 @@ from diastole.music.styles import DEFAULT_STYLE_LABEL, STYLE_BY_KEY  # noqa: E40
 from diastole.runtime.pipeline import Pipeline  # noqa: E402
 from diastole.sensors.base import SensorStatus, StaticSensor  # noqa: E402
 from diastole.sensors.simulated import SimulatedHeartRateSensor  # noqa: E402
-from diastole.ui import MainWindow, ScopeWidget  # noqa: E402
+from diastole.ui import DanceWidget, MainWindow  # noqa: E402
 from diastole.ui.controller import SessionController  # noqa: E402
 
 
@@ -253,7 +253,7 @@ def test_style_switch_replaces_generation_tokens(tmp_path) -> None:
     assert seen[-1] == ReferenceConfig().text_style
 
 
-def test_style_pads_are_left_of_the_spectrum_and_switch_the_pipeline(
+def test_style_pads_are_left_of_the_visualizer_and_switch_the_pipeline(
     qt_app: QApplication,
 ) -> None:
     window = MainWindow(
@@ -275,7 +275,7 @@ def test_style_pads_are_left_of_the_spectrum_and_switch_the_pipeline(
     _pump(qt_app, 0.05)
     pad_x = window.style_buttons["techno"].mapTo(window, QPoint(0, 0)).x()
     scope_x = window.scope.mapTo(window, QPoint(0, 0)).x()
-    assert pad_x < scope_x, "the pads must sit to the left of the spectrum"
+    assert pad_x < scope_x, "the pads must sit to the left of the dance visualizer"
 
     window.style_buttons["jazz"].click()
     assert window.controller._style == "jazz"
@@ -469,11 +469,20 @@ def test_gui_garmin_failure_reverts_to_manual(
     window.close()
 
 
-def test_scope_accepts_empty_and_real_frames(qt_app: QApplication) -> None:
-    scope = ScopeWidget()
-    scope.push({})
-    assert scope._has_data is False
-    scope.push(
+def test_dance_widget_accepts_snapshots_without_audio(qt_app: QApplication) -> None:
+    dance = DanceWidget()
+    assert dance.clip is not None
+    assert dance.clip.duration_ticks > 0
+    assert dance.animation_names() == (dance.clip.name,)
+    assert np.allclose(
+        dance.clip.pose(dance.clip.start_tick),
+        dance.clip.pose(dance.clip.end_tick),
+        atol=1e-3,
+    ), "the imported clip must loop without a pose jump"
+
+    dance.push({})
+    assert dance.snapshot == {}
+    dance.push(
         {
             "audio_viz": {
                 "spectrum": [0.5] * 64,
@@ -483,36 +492,35 @@ def test_scope_accepts_empty_and_real_frames(qt_app: QApplication) -> None:
         }
     )
     _pump(qt_app, 0.02)
-    assert scope._has_data is True
-    assert scope._viz["rms"] == pytest.approx(0.12)
-    assert len(scope._viz["spectrum"]) == 64
-    assert not hasattr(scope, "set_mode"), "scope should expose no mode options"
+    assert dance.snapshot["audio_viz"]["rms"] == pytest.approx(0.12)
+    assert not hasattr(dance, "set_mode"), "dance view should expose no mode options"
+    dance.pause()
 
 
-def test_scope_does_not_paint_a_solid_brush_over_spectrum(qt_app: QApplication) -> None:
-    """A leftover painter brush must not fill the whole widget."""
+def test_dance_widget_paints_black_silhouette_on_coloured_background(
+    qt_app: QApplication,
+) -> None:
+    """The character is solid black and the palette background is visible."""
 
-    scope = ScopeWidget()
-    scope.resize(900, 300)
-    scope.show()
-    scope.push(
-        {
-            "audio_viz": {
-                "spectrum": [0.5] * 64,
-                "rms": 0.12,
-                "peak": 0.4,
-            }
-        }
-    )
-    _pump(qt_app, 0.05)
-    image = scope.grab().toImage()
-    solid_violet = sum(
-        1
-        for y in range(0, image.height(), 3)
-        for x in range(0, image.width(), 3)
-        if image.pixelColor(x, y).getRgb()[:3] == (140, 124, 255)
-    )
-    assert solid_violet < 20, "a leftover legend brush is filling the scope"
+    dance = DanceWidget()
+    dance.resize(640, 420)
+    dance.show()
+    _pump(qt_app, 0.08)
+    image = dance.grab().toImage()
+
+    black = 0
+    colours: set[tuple[int, int, int]] = set()
+    for y in range(0, image.height(), 4):
+        for x in range(0, image.width(), 4):
+            rgb = image.pixelColor(x, y).getRgb()[:3]
+            colours.add(rgb)
+            if rgb[0] < 20 and rgb[1] < 20 and rgb[2] < 20:
+                black += 1
+    assert black > 40, "the FBX character should be drawn as a solid silhouette"
+    assert len(colours) > 8, "the animated palette background should be visible"
+    assert image.pixelColor(2, 2).red() > 0, "the panel must not be flat black"
+    dance.pause()
+    dance.close()
 
 
 def test_run_gui_enters_qt_event_loop(
@@ -552,7 +560,8 @@ def test_gui_session_streams_snapshots_and_controls(
     assert window.bpm_big.text().strip() != "--.-"
     assert window.controller.running is False
     assert window.play_pause_button.text() == "PLAY"
-    assert len(window.scope._viz.get("spectrum", [])) == 64
+    assert window.scope.clip is not None
+    assert window.scope.clip.duration_ticks > 0
 
     # Live controls keep working after the run: they act on the same pipeline.
     window.auto_bpm.setChecked(False)
