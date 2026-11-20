@@ -531,7 +531,7 @@ def test_dance_widget_advances_at_imported_fps(qt_app: QApplication) -> None:
 def test_dance_widget_paints_black_silhouette_on_coloured_background(
     qt_app: QApplication,
 ) -> None:
-    """The character is solid black and the palette background is visible."""
+    """The character is solid black over a light magenta/cyan/yellow wash."""
 
     dance = DanceWidget()
     dance.resize(640, 420)
@@ -540,16 +540,23 @@ def test_dance_widget_paints_black_silhouette_on_coloured_background(
     image = dance.grab().toImage()
 
     black = 0
+    magenta = cyan = yellow = 0
     colours: set[tuple[int, int, int]] = set()
     for y in range(0, image.height(), 4):
         for x in range(0, image.width(), 4):
-            rgb = image.pixelColor(x, y).getRgb()[:3]
-            colours.add(rgb)
-            if rgb[0] < 20 and rgb[1] < 20 and rgb[2] < 20:
+            red, green, blue = image.pixelColor(x, y).getRgb()[:3]
+            colours.add((red, green, blue))
+            if red < 20 and green < 20 and blue < 20:
                 black += 1
+            elif red + green + blue > 90:
+                magenta += red > green + 12 and blue > green + 8
+                cyan += green > red + 8 and blue > red + 8
+                yellow += red > blue + 12 and green > blue + 12
     assert black > 40, "the FBX character should be drawn as a solid silhouette"
     assert len(colours) > 8, "the animated palette background should be visible"
-    assert image.pixelColor(2, 2).red() > 0, "the panel must not be flat black"
+    assert magenta > 0 and cyan > 0 and yellow > 0, "all three hues must stay visible"
+    corner = image.pixelColor(2, 2)
+    assert min(corner.red(), corner.green(), corner.blue()) > 180, "the panel must stay light"
     dance.pause()
     dance.close()
 

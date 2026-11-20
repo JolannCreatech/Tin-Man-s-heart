@@ -89,7 +89,8 @@ second GUI. `ui/dance_fbx.py` contains a small read-only binary FBX parser that
 loads `3D_assets/Snake Hip Hop Dance.fbx` in place. It extracts the skinned
 surface mesh, bone bind matrices/weights, hierarchy and animation curves. Each
 frame the clip computes world-space vertices with NumPy and `QPainter` fills
-the projected polygons with solid black over a restrained animated palette.
+the projected polygons with solid black over a light animated magenta/cyan/yellow
+wash.
 No materials, textures, lights or shadows are used, and no asset is converted
 or duplicated. Playback time is read from the FBX version/timecode definition:
 this 7700 file uses the FBX 7 ktime base (46_186_158_000 ktimes/s), and its

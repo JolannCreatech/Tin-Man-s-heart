@@ -3,8 +3,8 @@
 The widget keeps the existing single-window PyQt5 layout: it is an ordinary
 ``QWidget`` that paints with ``QPainter``.  The FBX reader in
 :mod:`diastole.ui.dance_fbx` supplies world-space vertices for the current
-animation tick; this module only projects them, fills them with solid black and
-draws a restrained animated palette background behind them.
+animation tick; this module only projects them, fills them with solid black over
+a light animated magenta/cyan/yellow wash.
 
 There is deliberately no music sync or BPM control here yet.  ``push()``,
 ``set_phase()``, ``set_speed()`` and ``set_animation()`` are the small API the
@@ -12,6 +12,8 @@ next iterations can use without changing the widget or the main window again.
 """
 
 from __future__ import annotations
+
+import math
 
 from PyQt5.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer
 from PyQt5.QtGui import (
@@ -28,15 +30,24 @@ from PyQt5.QtWidgets import QWidget
 
 from .dance_fbx import DanceClip, load_default_clip
 
-# Existing Diastole palette, reused so the panel belongs to the same console.
+# Light magenta/cyan/yellow wash from the existing palette: bright enough to
+# read the silhouette at a glance without leaving the console's neon family.
 _CYAN = QColor("#38E8FF")
-_PINK = QColor("#FF4FD8")
-_LIME = QColor("#B6FF3C")
-_AMBER = QColor("#FFB84D")
-_VIOLET = QColor("#8C7CFF")
-_BASE = QColor("#07101C")
-_MUTED = QColor(126, 155, 184, 150)
-_GLOWS = (_CYAN, _VIOLET, _PINK, _AMBER, _LIME)
+_MAGENTA = QColor("#FF4FD8")
+_YELLOW = QColor("#FFD84D")
+_BASE_STOPS = (
+    (0.0, QColor("#F8FBFF")),
+    (1.0, QColor("#FFFDF5")),
+)
+_GRID = QColor(28, 54, 82, 24)
+_MUTED = QColor(28, 52, 76, 190)
+# Colour, anchor (fraction of the panel) and peak alpha.  Fixed anchors keep
+# all three hues present in every frame; only their centres breathe slowly.
+_GLOWS = (
+    (_MAGENTA, 0.20, 0.24, 120),
+    (_YELLOW, 0.50, 0.82, 110),
+    (_CYAN, 0.80, 0.24, 120),
+)
 
 
 def _faded(color: QColor, alpha: int) -> QColor:
@@ -177,30 +188,33 @@ class DanceWidget(QWidget):
 
     # -- painting ----------------------------------------------------------
     def _paint_background(self, painter: QPainter, rect: QRectF) -> None:
-        painter.fillRect(rect, _BASE)
+        base = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
+        for stop, color in _BASE_STOPS:
+            base.setColorAt(stop, color)
+        painter.fillRect(rect, base)
 
         phase = self.phase
         width, height = rect.width(), rect.height()
-        diagonal = max(width, height) * 0.95
-        for index, color in enumerate(_GLOWS):
-            # Different slow drift periods keep the colours from pulsing in
-            # lockstep; the movement stays subtle next to the dancing figure.
-            drift = phase * (0.7 + 0.11 * index) + index / len(_GLOWS)
-            center_x = rect.left() + width * (0.18 + 0.64 * ((drift * 0.63) % 1.0))
-            center_y = rect.top() + height * (0.22 + 0.56 * ((drift * 0.91) % 1.0))
-            glow = QRadialGradient(center_x, center_y, 0.0, center_x, center_y, diagonal)
-            glow.setColorAt(0.0, _faded(color, 56))
-            glow.setColorAt(0.45, _faded(color, 20))
+        diagonal = max(width, height) * 0.82
+        for index, (color, anchor_x, anchor_y, alpha) in enumerate(_GLOWS):
+            angle = phase * 2 * math.pi + index * 2 * math.pi / len(_GLOWS)
+            center_x = rect.left() + width * (anchor_x + 0.05 * math.sin(angle))
+            center_y = rect.top() + height * (anchor_y + 0.04 * math.cos(angle))
+            glow = QRadialGradient(center_x, center_y, diagonal)
+            glow.setColorAt(0.0, _faded(color, alpha))
+            glow.setColorAt(0.55, _faded(color, alpha // 3))
             glow.setColorAt(1.0, _faded(color, 0))
             painter.fillRect(rect, glow)
 
-        # A faint cyan tint at the bottom ties the panel to the spectrum grid.
-        wash = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
-        wash.setColorAt(0.0, _faded(_VIOLET, 0))
-        wash.setColorAt(1.0, _faded(_CYAN, 26))
-        painter.fillRect(rect, wash)
+        # Keep a soft light centre behind the figure while the edges stay tinted.
+        halo = QRadialGradient(
+            rect.center().x(), rect.center().y(), diagonal * 0.55,
+        )
+        halo.setColorAt(0.0, QColor(255, 255, 255, 52))
+        halo.setColorAt(1.0, QColor(255, 255, 255, 0))
+        painter.fillRect(rect, halo)
 
-        painter.setPen(QPen(QColor(255, 255, 255, 14), 1))
+        painter.setPen(QPen(_GRID, 1))
         spacing = 28
         y = rect.top() + spacing
         while y < rect.bottom():
