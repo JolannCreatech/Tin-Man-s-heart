@@ -556,7 +556,7 @@ def test_dance_widget_paints_black_silhouette_on_coloured_background(
     assert len(colours) > 8, "the animated palette background should be visible"
     assert magenta > 0 and cyan > 0 and yellow > 0, "all three hues must stay visible"
     corner = image.pixelColor(2, 2)
-    assert min(corner.red(), corner.green(), corner.blue()) > 180, "the panel must stay light"
+    assert sum(corner.getRgb()[:3]) / 3 > 150, "the panel must stay bright"
     dance.pause()
     dance.close()
 

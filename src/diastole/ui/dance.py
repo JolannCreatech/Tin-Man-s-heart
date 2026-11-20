@@ -30,23 +30,23 @@ from PyQt5.QtWidgets import QWidget
 
 from .dance_fbx import DanceClip, load_default_clip
 
-# Light magenta/cyan/yellow wash from the existing palette: bright enough to
-# read the silhouette at a glance without leaving the console's neon family.
-_CYAN = QColor("#38E8FF")
-_MAGENTA = QColor("#FF4FD8")
-_YELLOW = QColor("#FFD84D")
-_BASE_STOPS = (
-    (0.0, QColor("#F8FBFF")),
-    (1.0, QColor("#FFFDF5")),
-)
-_GRID = QColor(28, 54, 82, 24)
+# Dance panel palette: edit these values to retheme the background.
+_PALETTE = {
+    "top": QColor("#F3C4EE"),
+    "bottom": QColor("#FFE79A"),
+    "magenta": QColor("#FF2FD0"),
+    "yellow": QColor("#FFD21F"),
+    "cyan": QColor("#20E5FF"),
+    "glow": 215,
+}
+_GRID = QColor(28, 54, 82, 28)
 _MUTED = QColor(28, 52, 76, 190)
-# Colour, anchor (fraction of the panel) and peak alpha.  Fixed anchors keep
-# all three hues present in every frame; only their centres breathe slowly.
+# Fixed anchors keep all three hues present in every frame; only their centres
+# breathe slowly.  Positions are fractions of the panel.
 _GLOWS = (
-    (_MAGENTA, 0.20, 0.24, 120),
-    (_YELLOW, 0.50, 0.82, 110),
-    (_CYAN, 0.80, 0.24, 120),
+    (_PALETTE["yellow"], 0.50, 0.82),
+    (_PALETTE["magenta"], 0.20, 0.24),
+    (_PALETTE["cyan"], 0.80, 0.24),
 )
 
 
@@ -189,30 +189,23 @@ class DanceWidget(QWidget):
     # -- painting ----------------------------------------------------------
     def _paint_background(self, painter: QPainter, rect: QRectF) -> None:
         base = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
-        for stop, color in _BASE_STOPS:
-            base.setColorAt(stop, color)
+        base.setColorAt(0.0, _PALETTE["top"])
+        base.setColorAt(1.0, _PALETTE["bottom"])
         painter.fillRect(rect, base)
 
         phase = self.phase
         width, height = rect.width(), rect.height()
-        diagonal = max(width, height) * 0.82
-        for index, (color, anchor_x, anchor_y, alpha) in enumerate(_GLOWS):
+        diagonal = max(width, height) * 0.62
+        alpha = _PALETTE["glow"]
+        for index, (color, anchor_x, anchor_y) in enumerate(_GLOWS):
             angle = phase * 2 * math.pi + index * 2 * math.pi / len(_GLOWS)
             center_x = rect.left() + width * (anchor_x + 0.05 * math.sin(angle))
             center_y = rect.top() + height * (anchor_y + 0.04 * math.cos(angle))
             glow = QRadialGradient(center_x, center_y, diagonal)
             glow.setColorAt(0.0, _faded(color, alpha))
-            glow.setColorAt(0.55, _faded(color, alpha // 3))
+            glow.setColorAt(0.55, _faded(color, alpha // 2))
             glow.setColorAt(1.0, _faded(color, 0))
             painter.fillRect(rect, glow)
-
-        # Keep a soft light centre behind the figure while the edges stay tinted.
-        halo = QRadialGradient(
-            rect.center().x(), rect.center().y(), diagonal * 0.55,
-        )
-        halo.setColorAt(0.0, QColor(255, 255, 255, 52))
-        halo.setColorAt(1.0, QColor(255, 255, 255, 0))
-        painter.fillRect(rect, halo)
 
         painter.setPen(QPen(_GRID, 1))
         spacing = 28
