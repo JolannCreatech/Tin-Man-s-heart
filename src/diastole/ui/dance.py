@@ -224,13 +224,16 @@ class DanceWidget(QWidget):
         margin = max(18.0, min(rect.width(), rect.height()) * 0.09)
         scale = min(
             max(rect.width() - 2 * margin, 1.0) / span_x,
-            max(rect.height() - 2 * margin, 1.0) / span_y,
+            # No bottom margin: the feet are pinned to the panel edge.
+            max(rect.height() - margin, 1.0) / span_y,
         )
         center_x = (min_x + max_x) * 0.5
-        center_y = (min_y + max_y) * 0.5
+        # The clip's lowest point is the floor: pin it to the bottom edge so
+        # the panel itself acts as the ground plane.
+        ground_y = rect.bottom()
 
         screen_x = rect.center().x() + (points[:, 0] - center_x) * scale
-        screen_y = rect.center().y() - (points[:, 1] - center_y) * scale
+        screen_y = ground_y - (points[:, 1] - min_y) * scale
 
         painter.setPen(Qt.NoPen)
         painter.setBrush(QBrush(QColor("#000000")))

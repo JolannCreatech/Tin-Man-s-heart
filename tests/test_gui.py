@@ -539,7 +539,7 @@ def test_dance_widget_paints_black_silhouette_on_coloured_background(
     _pump(qt_app, 0.08)
     image = dance.grab().toImage()
 
-    black = 0
+    black = bottom_black = 0
     magenta = cyan = yellow = 0
     colours: set[tuple[int, int, int]] = set()
     for y in range(0, image.height(), 4):
@@ -548,11 +548,14 @@ def test_dance_widget_paints_black_silhouette_on_coloured_background(
             colours.add((red, green, blue))
             if red < 20 and green < 20 and blue < 20:
                 black += 1
+                if y >= image.height() - 12:
+                    bottom_black += 1
             elif red + green + blue > 90:
                 magenta += red > green + 12 and blue > green + 8
                 cyan += green > red + 8 and blue > red + 8
                 yellow += red > blue + 12 and green > blue + 12
     assert black > 40, "the FBX character should be drawn as a solid silhouette"
+    assert bottom_black > 0, "the feet should rest on the panel's bottom edge"
     assert len(colours) > 8, "the animated palette background should be visible"
     assert magenta > 0 and cyan > 0 and yellow > 0, "all three hues must stay visible"
     corner = image.pixelColor(2, 2)

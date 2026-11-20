@@ -90,7 +90,8 @@ loads `3D_assets/Snake Hip Hop Dance.fbx` in place. It extracts the skinned
 surface mesh, bone bind matrices/weights, hierarchy and animation curves. Each
 frame the clip computes world-space vertices with NumPy and `QPainter` fills
 the projected polygons with solid black over a light animated magenta/cyan/yellow
-wash.
+wash. The clip's lowest point is pinned to the widget's bottom edge so the panel
+acts as the ground plane.
 No materials, textures, lights or shadows are used, and no asset is converted
 or duplicated. Playback time is read from the FBX version/timecode definition:
 this 7700 file uses the FBX 7 ktime base (46_186_158_000 ktimes/s), and its
