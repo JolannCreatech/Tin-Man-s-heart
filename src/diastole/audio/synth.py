@@ -22,6 +22,52 @@ import numpy as np
 from diastole.config import ArrangementConfig
 from diastole.music.midi_render import render_voice
 
+# The sweet spot is specified in *raw* BPM (60-90).  These are the corresponding
+# mapped heartbeat tempos with the default mapping (69 and 88.5).  The small
+# margin keeps the whole 60-90 range at factor 0, while the full-strength edges
+# are reached by raw 40 (mapped 56) and raw 180 (mapped 147).
+_SWEET_TEMPO_LOW = 66.0
+_SWEET_TEMPO_HIGH = 92.0
+_FULL_TEMPO_LOW = 56.0
+_FULL_TEMPO_HIGH = 130.0
+# The extreme heartbeat decays to 66% of the configured decay, i.e. 1.35 *
+# 0.66 ~= 0.90 with the defaults.  That is enough to stop tails piling up at
+# mapped tempo 147 without making the pulse dry.
+_EXTREME_DECAY_RATIO = 0.66
+# Fraction of a short voice that receives a soft raised-cosine end fade when the
+# extreme factor is active.  Zero in the sweet spot, so those voices are bit-for-
+# bit identical to the previous renderer.
+_VOICE_END_FADE = 0.20
+
+
+def extreme_tempo_factor(tempo_bpm: float) -> float:
+    """Return a smooth 0..1 stabilisation amount for a *mapped* tempo.
+
+    The default 60-90 BPM sweet spot maps to 69-88.5; that interval has a dead
+    zone where this function returns exactly 0. Below raw 40 / above roughly raw
+    155 the factor reaches 1, with a smoothstep ramp in between so moving the
+    live BPM never produces an audible step.
+    """
+
+    value = float(tempo_bpm)
+    if not math.isfinite(value) or value <= 0.0:
+        return 0.0
+    if value <= _FULL_TEMPO_LOW or value >= _FULL_TEMPO_HIGH:
+        return 1.0
+    if value < _SWEET_TEMPO_LOW:
+        x = (_SWEET_TEMPO_LOW - value) / (_SWEET_TEMPO_LOW - _FULL_TEMPO_LOW)
+    elif value <= _SWEET_TEMPO_HIGH:
+        return 0.0
+    else:
+        x = (value - _SWEET_TEMPO_HIGH) / (_FULL_TEMPO_HIGH - _SWEET_TEMPO_HIGH)
+    return float(x * x * (3.0 - 2.0 * x))
+
+
+def voice_end_fade(factor: float) -> float:
+    """End-fade fraction for short voices at the given extreme factor."""
+
+    return _VOICE_END_FADE * min(1.0, max(0.0, float(factor)))
+
 
 class AccompanimentSynth:
     """Pending deterministic voices, rendered by the generation thread."""
@@ -43,9 +89,16 @@ class AccompanimentSynth:
         velocity: float,
         *,
         timbre: object | None = None,
+        fit_release: float = 0.0,
     ) -> None:
         wave = render_voice(
-            kind, pitch, duration, velocity, self.sample_rate, timbre=timbre
+            kind,
+            pitch,
+            duration,
+            velocity,
+            self.sample_rate,
+            timbre=timbre,
+            fit_release=fit_release,
         )
         start = int(start_sample)
         with self._lock:
@@ -199,6 +252,7 @@ class HeartbeatSynth:
         self._beat = 0.0  # absolute musical beat position
         self._lock = threading.Lock()
         scale = max(0.5, float(self.config.heartbeat_decay_scale))
+        tight_scale = max(0.5, scale * _EXTREME_DECAY_RATIO)
         # Deterministic per-beat variation: a small bank of precomputed thumps
         # is selected by beat index.  This breaks the "same sample every beat"
         # machine-gun quality without adding any random state or latency to the
@@ -206,37 +260,46 @@ class HeartbeatSynth:
         self._organic = min(0.20, max(0.0, float(self.config.heartbeat_organic)))
         self._body = min(0.45, max(0.0, float(self.config.heartbeat_body)))
         variants = 4 if self._organic > 0 else 1
-        self._lub_variants: list[np.ndarray] = []
-        self._dub_variants: list[np.ndarray] = []
-        for index in range(variants):
-            wobble = 1.0 + self._organic * math.sin(index * 2.1)
-            noise = max(0.0, self._organic * 1.5)
-            self._lub_variants.append(
-                _thump(
-                    self.sample_rate,
-                    f_start=72.0 * wobble,
-                    f_end=36.0 * wobble,
-                    decay=0.155 * scale * (1.0 + 0.03 * math.sin(index * 1.3)),
-                    amplitude=1.00 * (1.0 - 0.5 * self._organic * (index % 2)),
-                    seed=100 + index,
-                    organic_noise=noise,
-                    body=self._body,
+
+        def build(decay_scale: float) -> tuple[list[np.ndarray], list[np.ndarray]]:
+            lub: list[np.ndarray] = []
+            dub: list[np.ndarray] = []
+            for index in range(variants):
+                wobble = 1.0 + self._organic * math.sin(index * 2.1)
+                noise = max(0.0, self._organic * 1.5)
+                lub.append(
+                    _thump(
+                        self.sample_rate,
+                        f_start=72.0 * wobble,
+                        f_end=36.0 * wobble,
+                        decay=0.155 * decay_scale * (1.0 + 0.03 * math.sin(index * 1.3)),
+                        amplitude=1.00 * (1.0 - 0.5 * self._organic * (index % 2)),
+                        seed=100 + index,
+                        organic_noise=noise,
+                        body=self._body,
+                    )
                 )
-            )
-            self._dub_variants.append(
-                _thump(
-                    self.sample_rate,
-                    f_start=60.0 * wobble,
-                    f_end=32.0 * wobble,
-                    decay=0.125 * scale * (1.0 + 0.03 * math.cos(index * 1.7)),
-                    amplitude=0.52 * (1.0 - 0.5 * self._organic * (index % 2)),
-                    seed=200 + index,
-                    organic_noise=noise,
-                    body=self._body,
+                dub.append(
+                    _thump(
+                        self.sample_rate,
+                        f_start=60.0 * wobble,
+                        f_end=32.0 * wobble,
+                        decay=0.125 * decay_scale * (1.0 + 0.03 * math.cos(index * 1.7)),
+                        amplitude=0.52 * (1.0 - 0.5 * self._organic * (index % 2)),
+                        seed=200 + index,
+                        organic_noise=noise,
+                        body=self._body,
+                    )
                 )
-            )
+            return lub, dub
+
+        self._lub_variants, self._dub_variants = build(scale)
+        # A second, tighter bank is used only outside the sweet spot.  Keeping
+        # both banks immutable avoids rebuilding samples in the audio thread.
+        self._lub_tight, self._dub_tight = build(tight_scale)
         self._lub = self._lub_variants[0]
         self._dub = self._dub_variants[0]
+        self._factor = 0.0
         self._tick = _tick(self.sample_rate, 0.055)
         cutoff = float(self.config.heartbeat_lowpass_hz)
         self._lowpass = (
@@ -255,11 +318,21 @@ class HeartbeatSynth:
         if math.isfinite(bpm) and bpm > 0:
             with self._lock:
                 self._bpm = float(bpm)
+                self._factor = (
+                    extreme_tempo_factor(self._bpm)
+                    if self.config.extreme_bpm_stabilization
+                    else 0.0
+                )
 
     @property
     def bpm(self) -> float:
         with self._lock:
             return self._bpm
+
+    @property
+    def extreme_factor(self) -> float:
+        with self._lock:
+            return self._factor
 
     @property
     def beat(self) -> float:
@@ -295,6 +368,7 @@ class HeartbeatSynth:
             return out
         with self._lock:
             bpm = self._bpm
+            factor = self._factor
             start = self._beat
             tail = self._tail
             self._tail = np.zeros(0, dtype=np.float32)
@@ -313,6 +387,25 @@ class HeartbeatSynth:
             if tail.size > frames
             else np.zeros(0, dtype=np.float32)
         )
+
+        def variant(kind: str, index: int) -> np.ndarray:
+            if kind == "lub":
+                normal = self._lub_variants
+                tight = self._lub_tight
+            else:
+                normal = self._dub_variants
+                tight = self._dub_tight
+            index %= len(normal)
+            if factor <= 0.0:
+                # Byte-for-byte the original bank in the sweet spot.
+                return normal[index]
+            if factor >= 1.0:
+                return tight[index]
+            length = max(normal[index].size, tight[index].size)
+            blended = np.zeros(length, dtype=np.float32)
+            blended[: normal[index].size] += normal[index] * (1.0 - factor)
+            blended[: tight[index].size] += tight[index] * factor
+            return blended
 
         def emit(signal: np.ndarray, sample: int) -> None:
             nonlocal rest
@@ -344,7 +437,7 @@ class HeartbeatSynth:
                 if kind == "lub":
                     amp = 1.15 if accent else 0.92
                     beat_index = int(round(beat))
-                    lub = self._lub_variants[beat_index % len(self._lub_variants)]
+                    lub = variant("lub", beat_index)
                     emit(lub * amp, sample)
                     self._beat_events += 1
                 elif kind == "dub":
@@ -352,7 +445,7 @@ class HeartbeatSynth:
                     # The dub follows the same beat as its lub, so it uses the
                     # same variant index for a coherent per-beat timbre.
                     beat_index = int(round(beat))
-                    dub = self._dub_variants[beat_index % len(self._dub_variants)]
+                    dub = variant("dub", beat_index)
                     emit(dub * amp, sample)
                 else:
                     emit(self._tick * (1.1 if accent else 0.7), sample)

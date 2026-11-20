@@ -956,6 +956,7 @@ def render_voice(
     sample_rate: int,
     *,
     timbre: object | None = None,
+    fit_release: float = 0.0,
 ) -> np.ndarray:
     """Render one deterministic voice as a mono float32 buffer.
 
@@ -963,6 +964,11 @@ def render_voice(
     remaps the scheduled voice kind to another instrument and tints the result;
     the original peak is restored afterwards, so a style changes the instrument
     without changing the mix level.  With no timbre the rendering is unchanged.
+
+    ``fit_release`` is the fraction of the buffer that receives a soft
+    raised-cosine end fade.  It is used only at extreme BPM, where a voice can be
+    shorter than its ADSR release and would otherwise end on a sustained value.
+    At 0 (the default) the rendered samples are bit-for-bit unchanged.
     """
 
     n = max(1, int(round(max(0.02, float(duration)) * int(sample_rate))))
@@ -1017,7 +1023,15 @@ def render_voice(
         if peak > 0.0 and coloured_peak > 0.0:
             wave = (wave * (peak / coloured_peak)).astype(np.float32)
 
-    return _fit_voice_peak(voice, wave, velocity)
+    wave = _fit_voice_peak(voice, wave, velocity)
+    amount = min(0.5, max(0.0, float(fit_release)))
+    if amount > 0.0 and wave.size > 1:
+        count = max(2, min(wave.size, int(round(amount * wave.size))))
+        ramp = np.linspace(0.0, math.pi, count, dtype=np.float64)
+        fade = (0.5 + 0.5 * np.cos(ramp)).astype(np.float32)
+        wave = wave.copy()
+        wave[-count:] *= fade
+    return wave
 
 
 def render_arrangement(

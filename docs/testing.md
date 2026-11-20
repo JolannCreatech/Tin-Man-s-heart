@@ -14,7 +14,7 @@ buffers, reporting and WAV/MIDI writing without leaving files behind.
 ## Unit suite
 
 ```bash
-uv run pytest -q          # 116 tests, ~19 s, no model load
+uv run pytest -q          # 121 tests, ~95 s, no model load
 uv run pytest --cov       # optional coverage
 uv run pytest tests/test_music_layers.py -q
 ```
@@ -33,8 +33,8 @@ so it never loads the 435 MB model or touches an audio device.
 | `test_engine.py` | conditioning layout/offset/masks, mock engine determinism. |
 | `test_reference.py` | cache index/digest determinism, style window selection, texture-specific caches, live text-style cache repointing and token activation. |
 | `test_styles.py` | the eight pad labels/prompts, ordering, distinct prompts and instrument palettes, level-safe colouring, and `--style` key/label/prompt lookup. |
-| `test_pipeline.py` | end-to-end mock session (WAV/MIDI/JSON), manual BPM changes, concurrent stop, hybrid mix. |
-| `test_music_layers.py` | MIDI analysis, deterministic acoustic/electronic renders, voicings, percussion calibration, eight-bar pattern, half-time, style instrument swaps with level preservation and routing to the accompaniment/percussion buses, heartbeat timing/variation/tail, mixer/gains/filters/noise gate, cache identity. |
+| `test_pipeline.py` | end-to-end mock session (WAV/MIDI/JSON), manual BPM changes, concurrent stop, hybrid mix, and model-free extreme-BPM renders proving 60/90 BPM output is bit-identical with stabilisation on/off while 40/180 BPM gain headroom. |
+| `test_music_layers.py` | MIDI analysis, deterministic acoustic/electronic renders, voicings, percussion calibration, eight-bar pattern, half-time, style instrument swaps with level preservation and routing to the accompaniment/percussion buses, heartbeat timing/variation/tail, the monotonic extreme-tempo factor with its 60-90 dead zone, tighter extreme heartbeat tails, soft short-voice endings, mixer/gains/filters/noise gate, cache identity. |
 | `test_cli.py` | the CLI exposes exactly `run`, `dev` and `rec`, each with working help; CLI options are wired into the config. |
 | `test_packaging.py` | resource root resolution in development, via `DIASTOLE_RESOURCE_ROOT`, and from a packaged `.app` layout. |
 | `test_connection.py` | BLE payload decoding, connection factory, Garmin connect/stop lifecycle with a fake Bleak client, manual override, CLI wiring/failure, and a pipeline driven by a Garmin BPM sample. |
@@ -87,3 +87,18 @@ With a fixed BPM, the heartbeat intervals equal `60 / mapped_tempo`, not
 `60 / raw_bpm`. At raw BPM 70 the mapping gives tempo 75.5, so the expected
 period is 0.79470 s; a verified capture measured 0.79467 s. The heartbeat is
 generated from the mapped tempo and is not phase-locked to an external sensor.
+
+## Extreme BPM stabilisation check
+
+Raw 60-90 BPM is a strict dead zone: `extreme_tempo_factor()` returns exactly 0,
+the original heartbeat bank is used, and `render_voice(fit_release=0)` leaves
+every sample untouched. The end-to-end tests compare complete WAVs with
+`ArrangementConfig(extreme_bpm_stabilization=False)` and `True` at raw 60 and 90
+BPM and require exact equality.
+
+Outside that zone the factor ramps smoothly to 1 by raw 40 and 180 BPM. Model-
+free 8 s renders (silent engine) showed the intended effect: raw 180 RMS fell
+from 0.321 to 0.262 and crest rose from 9.34 dB to 11.08 dB; raw 40 RMS fell
+from 0.211 to 0.175 with fewer limiter-reduction blocks. Real-MRT2 and silent
+engine renders were nearly identical, confirming the deterministic layers, not
+MRT2, dominate this behaviour.

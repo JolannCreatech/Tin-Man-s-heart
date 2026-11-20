@@ -23,7 +23,7 @@ import numpy as np
 from scipy.signal import butter, lfilter
 
 from diastole.config import ArrangementConfig, MixConfig, SAMPLE_RATE
-from diastole.audio.synth import AccompanimentSynth, HeartbeatSynth
+from diastole.audio.synth import AccompanimentSynth, HeartbeatSynth, voice_end_fade
 
 
 class LayerFilter:
@@ -398,6 +398,7 @@ class RealtimeLayers:
         # The active style swaps the instrument palette of these two buses.
         # The heartbeat synth and every mixer gain stay untouched.
         self.style: object | None = None
+        self._extreme_factor = 0.0
 
     def set_style_preset(self, preset: object | None) -> None:
         """Use ``preset`` for newly scheduled accompaniment/percussion voices."""
@@ -406,6 +407,7 @@ class RealtimeLayers:
 
     def set_bpm(self, bpm: float) -> None:
         self.heartbeat.set_bpm(bpm)
+        self._extreme_factor = self.heartbeat.extreme_factor
 
     def add_accompaniment(
         self, start_sample: int, kind: str, pitch: int, duration: float, velocity: float
@@ -416,7 +418,13 @@ class RealtimeLayers:
             self.percussion if kind in self.PERCUSSION_KINDS else self.accompaniment
         )
         target.add(
-            start_sample, kind, pitch, duration, velocity, timbre=self.style
+            start_sample,
+            kind,
+            pitch,
+            duration,
+            velocity,
+            timbre=self.style,
+            fit_release=voice_end_fade(self._extreme_factor),
         )
 
     def clear(self) -> None:
@@ -457,6 +465,7 @@ class RealtimeLayers:
             "mix_peak": round(self.mixer.peak, 4),
             "clipped_samples": self.mixer.clipped,
             "heartbeat_bpm": round(self.heartbeat.bpm, 2),
+            "extreme_tempo_factor": round(self.heartbeat.extreme_factor, 3),
             "heartbeat_beat": round(self.heartbeat.beat, 3),
             "heartbeat_beat_events": self.heartbeat.beat_events,
         }

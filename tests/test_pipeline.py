@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
 
+import numpy as np
 import soundfile as sf
 
-from diastole.config import ArrangementConfig, AudioConfig, RuntimeConfig
+from diastole.config import (
+    ArrangementConfig,
+    AudioConfig,
+    EngineConfig,
+    RuntimeConfig,
+)
 from diastole.runtime.pipeline import Pipeline
 from diastole.sensors.base import StaticSensor
 
@@ -153,3 +160,80 @@ def test_pipeline_manual_bpm_changes_processing(tmp_path) -> None:
     assert report["bpm"]["max"] > 60
     assert report["musical"]["density_mean"] > 0.8
     assert report["musical"]["drum_fraction"] > 0.02
+
+
+class _SilentEngine:
+    """Model-free engine so this test measures only the deterministic layers."""
+
+    sample_rate = 48_000
+    samples_per_frame = 1920
+    frame_seconds = 0.04
+    model_size = "silent"
+    last_step_ms = 0.0
+    step_count = 0
+    config = EngineConfig(prefill=False)
+    _initial_state: list = []
+    _state: list = []
+
+    def step(self, *args, **kwargs):
+        self.step_count += 1
+        return np.zeros((self.samples_per_frame, 2), dtype=np.float32), 0.0
+
+    def info(self) -> dict:
+        return {"model_size": "silent"}
+
+    def reset(self) -> None:
+        self.step_count = 0
+
+
+def _render_extreme_case(tmp_path, bpm: int, stabilized: bool):
+    config = RuntimeConfig(
+        arrangement=ArrangementConfig(
+            mode="hybrid", extreme_bpm_stabilization=stabilized
+        ),
+        audio=AudioConfig(
+            enabled=False, buffer_seconds=0.4, start_threshold_seconds=0.2
+        ),
+        duration=8.0,
+        seed=7,
+    )
+    pipeline = Pipeline(
+        config,
+        engine=_SilentEngine(),
+        use_reference=False,
+        sensor=StaticSensor(bpm),
+        session_name=f"extreme_{bpm}_{int(stabilized)}",
+        output_dir=tmp_path,
+    )
+    report = pipeline.run(duration=8.0)
+    data, _ = sf.read(pipeline.paths.wav, dtype="float32", always_2d=True)
+    peak = float(np.max(np.abs(data)))
+    rms = float(np.sqrt(np.mean(data**2)))
+    layers = report["arrangement"]["layers"]
+    return data, {
+        "rms": rms,
+        "crest": 20.0 * math.log10(peak / max(rms, 1e-9)),
+        "limiter": layers["limiter_reductions"],
+        "factor": layers["extreme_tempo_factor"],
+    }
+
+
+def test_extreme_bpm_stabilization_preserves_sweet_spot(tmp_path) -> None:
+    for bpm in (60, 90):
+        baseline, base_stats = _render_extreme_case(tmp_path, bpm, False)
+        stabilized, stab_stats = _render_extreme_case(tmp_path, bpm, True)
+        assert np.array_equal(baseline, stabilized)
+        assert base_stats["factor"] == stab_stats["factor"] == 0.0
+
+
+def test_extreme_bpm_stabilization_improves_extreme_tempos(tmp_path) -> None:
+    for bpm in (40, 180):
+        baseline, base_stats = _render_extreme_case(tmp_path, bpm, False)
+        stabilized, stab_stats = _render_extreme_case(tmp_path, bpm, True)
+        assert base_stats["factor"] == 0.0
+        assert stab_stats["factor"] == 1.0
+        # Less sustained low-frequency energy and a healthier peak/RMS ratio
+        # mean the limiter is no longer being driven by piled-up heartbeat tails.
+        assert stab_stats["rms"] < 0.9 * base_stats["rms"]
+        assert stab_stats["crest"] > base_stats["crest"] + 1.0
+        assert stab_stats["limiter"] <= base_stats["limiter"] + 1

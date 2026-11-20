@@ -243,6 +243,11 @@ class ArrangementConfig:
     # the pulse audible as a heartbeat on small speakers without lowering the
     # low-pass cutoff (which would make it deeper but less distinct).
     heartbeat_body: float = 0.32
+    # At tempos outside the 60-90 BPM sweet spot the live layers can pile up:
+    # heartbeat tails overlap and short voices end before their ADSR release.
+    # When enabled, only those extremes get a tighter heartbeat and soft voice
+    # endings, with a smooth ramp and a dead zone over the sweet spot.
+    extreme_bpm_stabilization: bool = True
     # "acoustic" keeps the iteration-2 piano/string-like material; "electronic"
     # renders a syncopated, percussion-forward electronic groove.
     texture: str = "electronic"

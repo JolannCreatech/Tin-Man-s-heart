@@ -6,6 +6,8 @@ BPM-locked arranger, the real-time synths and the mixer all run on CPU.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from diastole.audio.mixer import (
@@ -16,7 +18,12 @@ from diastole.audio.mixer import (
     RealtimeLayers,
     SmoothedGain,
 )
-from diastole.audio.synth import AccompanimentSynth, HeartbeatSynth
+from diastole.audio.synth import (
+    AccompanimentSynth,
+    HeartbeatSynth,
+    extreme_tempo_factor,
+    voice_end_fade,
+)
 from diastole.config import REFERENCE_MIDI, ArrangementConfig, MixConfig
 from diastole.music.arranger import MidiArranger
 from diastole.music.midi_analysis import analyze_midi
@@ -648,3 +655,71 @@ def test_limiter_preserves_quiet_signal() -> None:
     out = limiter.process(x)
     assert np.allclose(out, x)
     assert limiter.reductions == 0
+
+
+def test_extreme_tempo_factor_has_a_dead_zone_over_the_sweet_spot() -> None:
+    # Raw 60-90 maps to 69-88.5; the whole interval must be strictly untouched.
+    assert extreme_tempo_factor(69.0) == 0.0
+    assert extreme_tempo_factor(75.5) == 0.0
+    assert extreme_tempo_factor(88.5) == 0.0
+    assert extreme_tempo_factor(56.0) == 1.0
+    assert extreme_tempo_factor(147.0) == 1.0
+    assert extreme_tempo_factor(float("nan")) == 0.0
+    assert extreme_tempo_factor(0.0) == 0.0
+
+    low = [extreme_tempo_factor(v) for v in np.linspace(50.0, 69.0, 20)]
+    high = [extreme_tempo_factor(v) for v in np.linspace(88.5, 140.0, 60)]
+    assert all(0.0 <= v <= 1.0 for v in low + high)
+    assert all(a >= b for a, b in zip(low, low[1:]))
+    assert all(a <= b for a, b in zip(high, high[1:]))
+
+    assert voice_end_fade(0.0) == 0.0
+    assert voice_end_fade(1.0) == 0.2
+
+
+def test_heartbeat_stabilization_leaves_sweet_spot_bit_identical() -> None:
+    def render(tempo: float, enabled: bool) -> np.ndarray:
+        synth = HeartbeatSynth(
+            8000, ArrangementConfig(extreme_bpm_stabilization=enabled)
+        )
+        synth.set_bpm(tempo)
+        return np.concatenate(
+            [synth.render(i, 160) for i in range(0, 8000 * 4, 160)]
+        )
+
+    for tempo in (69.0, 88.5):
+        assert np.array_equal(render(tempo, False), render(tempo, True))
+
+    def crest(x: np.ndarray) -> float:
+        peak = float(np.max(np.abs(x)))
+        rms = float(np.sqrt(np.mean(x**2)))
+        return 20.0 * math.log10(peak / max(rms, 1e-9))
+
+    baseline = render(147.0, False)
+    stabilized = render(147.0, True)
+    assert crest(stabilized) > crest(baseline) + 1.0
+    assert float(np.sqrt(np.mean(stabilized**2))) < 0.85 * float(
+        np.sqrt(np.mean(baseline**2))
+    )
+
+
+def test_short_voice_end_fade_closes_the_tail_only_when_enabled() -> None:
+    plain = render_voice("stab", 60, 0.139, 0.8, 8000)
+    faded = render_voice("stab", 60, 0.139, 0.8, 8000, fit_release=0.2)
+    count = max(2, int(round(0.2 * plain.size)))
+    assert np.array_equal(plain[:-count], faded[:-count])
+    assert float(np.mean(np.abs(faded[-count:]))) < float(
+        np.mean(np.abs(plain[-count:]))
+    )
+    assert abs(float(faded[-1])) < 1e-6
+
+    # The default path is unchanged, so existing voices are bit-for-bit equal.
+    assert np.array_equal(
+        plain, render_voice("stab", 60, 0.139, 0.8, 8000, fit_release=0.0)
+    )
+
+    layers = RealtimeLayers(arrangement_config=ArrangementConfig(), sample_rate=8000)
+    layers.set_bpm(88.5)
+    assert layers.stats()["extreme_tempo_factor"] == 0.0
+    layers.set_bpm(147.0)
+    assert layers.stats()["extreme_tempo_factor"] == 1.0

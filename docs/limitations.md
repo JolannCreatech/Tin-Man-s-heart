@@ -59,6 +59,13 @@ limits of the current implementation.
   low-pass also removes some attack definition; `--heartbeat-lowpass 0` restores
   the brighter attack for comparison, and `--heartbeat-subdivision 2` restores
   the older offbeat tick.
+- Outside the raw 60-90 BPM sweet spot, heartbeat tails overlap and short voices
+  can end before their ADSR release. `extreme_bpm_stabilization` (on by default)
+  applies a smooth factor that tightens the heartbeat decay to about 66% and
+  adds a soft end fade to short voices. The 60-90 range is a strict dead zone,
+  so those renders are bit-for-bit unchanged, but this is a mitigation rather
+  than a mastering chain: the limiter still catches transients at very high BPM
+  and no human listening test has validated the perceived result.
 - The electronic arrangement is a small deterministic numpy synth (sine/tanh
   bass, punch-bass layer, short stabs, sub pad, arpeggio, shimmer, and layered
   synthetic drums). It is functional but not a sample library or a produced
