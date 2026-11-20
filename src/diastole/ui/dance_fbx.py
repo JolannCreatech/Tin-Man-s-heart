@@ -330,7 +330,6 @@ class _Mesh:
     polygons: tuple[tuple[int, ...], ...]
     bone_indices: np.ndarray
     weights: np.ndarray
-    bind_matrix: np.ndarray
     mesh_model: str
 
 
@@ -389,8 +388,7 @@ class DanceClip:
             transform = deltas[mesh.bone_indices[:, slot]]
             transformed = np.einsum("nij,nj->ni", transform, homogeneous)
             total += transformed * mesh.weights[:, slot : slot + 1]
-        deformed = (np.linalg.inv(mesh.bind_matrix) @ total.T).T
-        final = (globals_m.get(mesh.mesh_model, np.eye(4)) @ deformed.T).T
+        final = (globals_m.get(mesh.mesh_model, np.eye(4)) @ total.T).T
         return final[:, :3].astype(np.float32, copy=False)
 
 
@@ -400,10 +398,10 @@ class DanceClip:
 
 
 def _euler(values: Sequence[float]) -> np.ndarray:
-    """Column-vector XYZ Euler rotation used by the Mixamo FBX exporter."""
+    """FBX order-0 Euler rotation: extrinsic XYZ, i.e. ``Rz @ Ry @ Rx``."""
 
     matrix = np.eye(4, dtype=np.float64)
-    for axis, degrees in zip("XYZ", values):
+    for axis, degrees in zip("ZYX", reversed(values)):
         theta = math.radians(float(degrees))
         cosine, sine = math.cos(theta), math.sin(theta)
         if axis == "X":
@@ -456,7 +454,8 @@ def _local_matrix(model: _Model, channels: dict[str, dict[str, dict[str, _Curve]
     transform[:3, 3] = translation
     pre = _euler(model.props.get("PreRotation", _ZERO3))
     spin = _euler(rotation)
-    post = _euler(model.props.get("PostRotation", _ZERO3))
+    # FBX applies PostRotation inverted (the 2011 docs omit that inversion).
+    post = np.linalg.inv(_euler(model.props.get("PostRotation", _ZERO3)))
     scaling = np.diag([scale[0], scale[1], scale[2], 1.0])
     return transform @ pre @ spin @ post @ scaling
 
@@ -663,7 +662,6 @@ def load_clip(path: Path) -> DanceClip:
         if skin_id is None:
             raise ValueError(f"{path.name} geometry {geometry[1][1]!r} has no skin")
 
-        bind_matrix = None
         links: dict[str, np.ndarray] = {}
         influences: list[list[tuple[str, float]]] = [[] for _ in range(len(vertices))]
         for kind, cluster_id, _ in incoming.get(skin_id, []):
@@ -677,12 +675,12 @@ def load_clip(path: Path) -> DanceClip:
                     break
             if bone_name is None:
                 continue
-            transform = _value(cluster, "Transform")
+            # TransformLink is the bone's global bind matrix.  The cluster's
+            # Transform is its inverse (the skinning offset), not a mesh bind
+            # matrix, so it must not be applied as a global post-transform.
             link = _value(cluster, "TransformLink")
-            if not transform or not link:
+            if not link:
                 continue
-            if bind_matrix is None:
-                bind_matrix = _matrix_from_fbx(transform)
             links[bone_name] = _matrix_from_fbx(link)
             indices = _value(cluster, "Indexes")
             weights = _value(cluster, "Weights")
@@ -690,8 +688,8 @@ def load_clip(path: Path) -> DanceClip:
                 continue
             for vertex_index, weight in zip(indices, weights):
                 influences[int(vertex_index)].append((bone_name, float(weight)))
-        if bind_matrix is None:
-            raise ValueError(f"{path.name} geometry has no bind pose")
+        if not links:
+            raise ValueError(f"{path.name} geometry has no skin clusters")
 
         # Preserve the bone order from the clusters so array indices are stable.
         bone_order = list(links)
@@ -718,7 +716,6 @@ def load_clip(path: Path) -> DanceClip:
             polygons=tuple(polygons),
             bone_indices=bone_indices,
             weights=weight_array,
-            bind_matrix=bind_matrix,
             mesh_model=mesh_model,
         )
         return mesh, links
