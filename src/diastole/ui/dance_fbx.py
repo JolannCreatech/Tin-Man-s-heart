@@ -23,15 +23,40 @@ import zlib
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterable, Sequence
 
 import numpy as np
 
 from diastole.config import RESOURCE_ROOT
 
-# Mixamo FBX files export time in 1/153953860000 s units.  The asset also has
-# 459 baked keys over 705108678800 units (4.58 s at this rate).
-_TICKS_PER_SECOND = 153_953_860_000
+# FBX animation time is stored in integer "ktimes", not frames.  FBX 7.x uses
+# 46_186_158_000 ktimes per second; FBX 8.x switched to 141_120_000, with 7.7
+# files opting in through ``TCDefinition``.  ``TimeMode`` in GlobalSettings
+# records the authoring frame rate (this Mixamo asset uses 6 = 30 fps), which is
+# why its 1_539_538_600-ktime key step is one 30 fps frame.  The old
+# 153_953_860_000 constant was 100 frames' worth of ktimes and played the clip
+# at 100 fps.
+_FBX_KTIME_V7 = 46_186_158_000
+_FBX_KTIME_V8 = 141_120_000
+_FBX_FRAME_RATES = {
+    1: 120.0,
+    2: 100.0,
+    3: 60.0,
+    4: 50.0,
+    5: 48.0,
+    6: 30.0,
+    7: 30.0,
+    8: 30_000 / 1_001,
+    9: 30_000 / 1_001,
+    10: 25.0,
+    11: 24.0,
+    12: 1.0,
+    13: 24_000 / 1_001,
+    15: 96.0,
+    16: 72.0,
+    17: 60_000 / 1_001,
+    18: 120_000 / 1_001,
+}
 _IDENTITY_BONE = "__diastole_identity__"
 _ZERO3 = (0.0, 0.0, 0.0)
 _ONE3 = (1.0, 1.0, 1.0)
@@ -182,6 +207,92 @@ def _clean(name: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# FBX time base
+# ---------------------------------------------------------------------------
+
+
+def _global_setting(roots: Sequence[Any], name: str) -> Any | None:
+    """Read a named scalar from GlobalSettings/Properties70."""
+
+    for settings in _find(roots, "GlobalSettings"):
+        properties = _child(settings, "Properties70")
+        if properties is None:
+            continue
+        for item in properties[2]:
+            values = item[1]
+            if values and values[0] == name:
+                return values[-1]
+    return None
+
+
+def _header_setting(roots: Sequence[Any], name: str) -> Any | None:
+    """Read a header scalar, including FBX 7.7 ``OtherFlags`` values."""
+
+    for header in _find(roots, "FBXHeaderExtension"):
+        value = _value(header, name)
+        if value is not None:
+            return value
+        flags = _child(header, "OtherFlags")
+        if flags is not None:
+            nested = _value(flags, name)
+            if nested is not None:
+                return nested
+    return None
+
+
+def _time_mode_fps(roots: Sequence[Any]) -> float | None:
+    """Return the authoring frame rate recorded in ``TimeMode``."""
+
+    time_mode = _global_setting(roots, "TimeMode")
+    if not isinstance(time_mode, (int, float)) or isinstance(time_mode, bool):
+        return None
+    mode = int(time_mode)
+    if mode == 14:  # CustomFrameRate
+        custom = _global_setting(roots, "CustomFrameRate")
+        if (
+            isinstance(custom, (int, float))
+            and not isinstance(custom, bool)
+            and custom > 0
+        ):
+            return float(custom)
+        return None
+    return _FBX_FRAME_RATES.get(mode)
+
+
+def _key_step(curves: Iterable[_Curve]) -> float | None:
+    """Median ktime spacing of the baked keys, used as a last-resort timebase."""
+
+    steps = [
+        float(curve.times[1]) - float(curve.times[0])
+        for curve in curves
+        if len(curve.times) > 1
+    ]
+    return float(np.median(steps)) if steps else None
+
+
+def _ticks_per_second(roots: Sequence[Any], curves: Iterable[_Curve]) -> int:
+    """Ktimes per second for this FBX, from its version/timecode definition."""
+
+    version = _header_setting(roots, "FBXVersion")
+    if isinstance(version, (int, float)) and not isinstance(version, bool):
+        version = int(version)
+        if version >= 8000:
+            return _FBX_KTIME_V8
+        if version >= 7700:
+            timecode = _header_setting(roots, "TCDefinition")
+            if isinstance(timecode, (int, float)) and not isinstance(timecode, bool):
+                return _FBX_KTIME_V8 if int(timecode) == 0 else _FBX_KTIME_V7
+            return _FBX_KTIME_V7
+        return _FBX_KTIME_V7
+
+    frame_rate = _time_mode_fps(roots)
+    step = _key_step(curves)
+    if frame_rate and step and step > 0:
+        return int(round(step * frame_rate))
+    raise ValueError("cannot determine the FBX animation time scale")
+
+
+# ---------------------------------------------------------------------------
 # Public data model
 # ---------------------------------------------------------------------------
 
@@ -235,6 +346,7 @@ class DanceClip:
     inverse_bind: tuple[np.ndarray, ...]
     start_tick: int
     end_tick: int
+    ticks_per_second: int
     bounds: tuple[float, float, float, float]
 
     @property
@@ -243,11 +355,7 @@ class DanceClip:
 
     @property
     def duration_seconds(self) -> float:
-        return self.duration_ticks / _TICKS_PER_SECOND
-
-    @property
-    def ticks_per_second(self) -> int:
-        return _TICKS_PER_SECOND
+        return self.duration_ticks / self.ticks_per_second
 
     @property
     def animation_names(self) -> tuple[str, ...]:
@@ -518,6 +626,7 @@ def load_clip(path: Path) -> DanceClip:
 
     start_tick = min(int(curve.times[0]) for curve in used)
     end_tick = max(int(curve.times[-1]) for curve in used)
+    ticks_per_second = _ticks_per_second(roots, curves.values())
 
     # -- geometry and skin -------------------------------------------------
     geometries = [obj for obj in objects if obj[0] == "Geometry" and _value(obj, "Vertices")]
@@ -635,6 +744,7 @@ def load_clip(path: Path) -> DanceClip:
         inverse_bind=tuple(inverse_bind),
         start_tick=start_tick,
         end_tick=end_tick,
+        ticks_per_second=ticks_per_second,
         bounds=(0.0, 0.0, 1.0, 1.0),
     )
 

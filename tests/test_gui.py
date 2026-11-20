@@ -473,6 +473,13 @@ def test_dance_widget_accepts_snapshots_without_audio(qt_app: QApplication) -> N
     dance = DanceWidget()
     assert dance.clip is not None
     assert dance.clip.duration_ticks > 0
+    assert dance.clip.ticks_per_second == 46_186_158_000
+    assert dance.clip.duration_seconds == pytest.approx(15.27, abs=0.01)
+    channels = next(iter(dance.clip.channels.values()))
+    curve = next(iter(next(iter(channels.values())).values()))
+    assert int(curve.times[1]) - int(curve.times[0]) == pytest.approx(
+        46_186_158_000 / 30.0
+    )
     assert dance.animation_names() == (dance.clip.name,)
     assert np.allclose(
         dance.clip.pose(dance.clip.start_tick),
@@ -494,6 +501,30 @@ def test_dance_widget_accepts_snapshots_without_audio(qt_app: QApplication) -> N
     _pump(qt_app, 0.02)
     assert dance.snapshot["audio_viz"]["rms"] == pytest.approx(0.12)
     assert not hasattr(dance, "set_mode"), "dance view should expose no mode options"
+    dance.pause()
+
+
+def test_dance_widget_advances_at_imported_fps(qt_app: QApplication) -> None:
+    """Half a real second must consume half a second of FBX time."""
+
+    dance = DanceWidget()
+    clip = dance.clip
+    assert clip is not None
+    dance.pause()
+    start = dance._tick
+
+    class FakeElapsed:
+        def nsecsElapsed(self) -> int:
+            return 500_000_000
+
+        def restart(self) -> None:
+            pass
+
+    dance._elapsed = FakeElapsed()  # type: ignore[assignment]
+    dance._playing = True
+    dance._advance()
+    expected = clip.loop_tick(start + clip.ticks_per_second / 2)
+    assert dance._tick == pytest.approx(expected)
     dance.pause()
 
 

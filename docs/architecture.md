@@ -91,7 +91,10 @@ surface mesh, bone bind matrices/weights, hierarchy and animation curves. Each
 frame the clip computes world-space vertices with NumPy and `QPainter` fills
 the projected polygons with solid black over a restrained animated palette.
 No materials, textures, lights or shadows are used, and no asset is converted
-or duplicated.
+or duplicated. Playback time is read from the FBX version/timecode definition:
+this 7700 file uses the FBX 7 ktime base (46_186_158_000 ktimes/s), and its
+`TimeMode` 6 means the baked keys land on 30 fps frames. The clip therefore
+loops in 15.27 s rather than the 4.58 s produced by the earlier 100 fps misread.
 
 `DanceWidget` exposes `push()`, `set_phase()`, `set_speed()`, `set_animation()`
 and `animation_names()` as the extension points for future beat sync, BPM-driven
