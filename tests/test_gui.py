@@ -10,7 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
-from PyQt5.QtCore import QPoint  # noqa: E402
+from PyQt5.QtCore import QPoint, QRectF  # noqa: E402
 from PyQt5.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 from diastole.config import (  # noqa: E402
@@ -565,6 +565,30 @@ def test_dance_widget_with_one_clip_still_loops(qt_app: QApplication) -> None:
     dance._advance_by_ticks(snake.duration_ticks + 10)
     assert dance.clip is snake
     assert dance._tick == pytest.approx(snake.start_tick + 10)
+
+
+def test_dance_widget_uses_one_scale_for_every_clip(qt_app: QApplication) -> None:
+    """Switching dances must not zoom the shared 3D model."""
+
+    dance = DanceWidget()
+    dance.pause()
+    rect = QRectF(0.0, 0.0, 554.0, 540.0)
+
+    scales = []
+    for name in dance.animation_names():
+        dance.set_animation(name)
+        scales.append(dance._scale_for(rect))
+    assert len(set(scales)) == 1
+
+    bounds = [clip.bounds for clip in dance._clips]
+    span_x = max(item[2] for item in bounds) - min(item[0] for item in bounds)
+    span_y = max(item[3] for item in bounds) - min(item[1] for item in bounds)
+    margin = max(18.0, min(rect.width(), rect.height()) * 0.09)
+    expected = min(
+        (rect.width() - 2 * margin) / span_x,
+        (rect.height() - margin) / span_y,
+    )
+    assert scales[0] == pytest.approx(expected)
 
 
 def test_dance_widget_paints_black_silhouette_on_coloured_background(

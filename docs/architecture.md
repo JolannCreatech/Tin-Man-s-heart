@@ -97,7 +97,8 @@ The animation-only clip then reuses the donor mesh and bind matrices exactly.
 Each frame the active clip computes world-space vertices with NumPy and
 `QPainter` fills the projected polygons with solid black over a light animated
 magenta/cyan/yellow wash. The clip's lowest point is pinned to the widget's
-bottom edge so the panel acts as the ground plane.
+bottom edge so the panel acts as the ground plane. All clips share one framing
+span, so the model keeps the same 3D scale when the dance switches.
 No materials, textures, lights or shadows are used, and no asset is converted
 or duplicated. Playback time is read from the FBX version/timecode definition:
 these 7700 files use the FBX 7 ktime base (46_186_158_000 ktimes/s), and their

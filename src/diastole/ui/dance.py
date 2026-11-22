@@ -85,6 +85,7 @@ class DanceWidget(QWidget):
         self._clips = tuple(clips)
         self._clip_index = 0
         self._clip: DanceClip | None = self._clips[0] if self._clips else None
+        self._framing_span = self._common_span()
 
         self._snapshot: dict = {}
         self._speed = 1.0
@@ -227,6 +228,26 @@ class DanceWidget(QWidget):
         super().closeEvent(event)
 
     # -- painting ----------------------------------------------------------
+    def _common_span(self) -> tuple[float, float]:
+        """One framing envelope for every clip, so the model never zooms."""
+
+        if not self._clips:
+            return (1.0, 1.0)
+        min_x = min(clip.bounds[0] for clip in self._clips)
+        min_y = min(clip.bounds[1] for clip in self._clips)
+        max_x = max(clip.bounds[2] for clip in self._clips)
+        max_y = max(clip.bounds[3] for clip in self._clips)
+        return (max(max_x - min_x, 1.0), max(max_y - min_y, 1.0))
+
+    def _scale_for(self, rect: QRectF) -> float:
+        span_x, span_y = self._framing_span
+        margin = max(18.0, min(rect.width(), rect.height()) * 0.09)
+        return min(
+            max(rect.width() - 2 * margin, 1.0) / span_x,
+            # No bottom margin: the feet are pinned to the panel edge.
+            max(rect.height() - margin, 1.0) / span_y,
+        )
+
     def _paint_background(self, painter: QPainter, rect: QRectF) -> None:
         base = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
         base.setColorAt(0.0, _PALETTE["top"])
@@ -258,15 +279,8 @@ class DanceWidget(QWidget):
         assert self._clip is not None
         clip = self._clip
         points = clip.pose(self._tick)
-        min_x, min_y, max_x, max_y = clip.bounds
-        span_x = max(max_x - min_x, 1.0)
-        span_y = max(max_y - min_y, 1.0)
-        margin = max(18.0, min(rect.width(), rect.height()) * 0.09)
-        scale = min(
-            max(rect.width() - 2 * margin, 1.0) / span_x,
-            # No bottom margin: the feet are pinned to the panel edge.
-            max(rect.height() - margin, 1.0) / span_y,
-        )
+        min_x, min_y, max_x, _ = clip.bounds
+        scale = self._scale_for(rect)
         center_x = (min_x + max_x) * 0.5
         # The clip's lowest point is the floor: pin it to the bottom edge so
         # the panel itself acts as the ground plane.
