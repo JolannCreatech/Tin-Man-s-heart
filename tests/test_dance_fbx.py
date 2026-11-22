@@ -127,6 +127,15 @@ def test_order_zero_euler_round_trip(angles: tuple[float, float, float]) -> None
     assert np.allclose(actual, angles, atol=1e-6)
 
 
+def test_clips_declare_their_beat_relationship() -> None:
+    """Musical loop length is per-animation metadata, not a global constant."""
+
+    snake, samba = fbx.load_default_clips()
+    assert snake.beats_per_loop == pytest.approx(24.0)
+    assert samba.beats_per_loop == pytest.approx(31.0)
+    assert snake.beats_per_loop != samba.beats_per_loop
+
+
 def test_default_clips_include_skinned_and_animation_only_files() -> None:
     """Both bundled FBXs are discovered with the skinned one used as the donor."""
 

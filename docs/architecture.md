@@ -112,9 +112,24 @@ Blender's FBX importer to within a few micrometres.
 `DanceWidget` holds both clips and switches to the next one whenever the current
 loop wraps, so the panel alternates automatically. `animation_names()` lists the
 clips and `set_animation()` selects one manually; the scope label follows the
-active clip through the `clipChanged` signal. `push()`, `set_phase()` and
-`set_speed()` remain the extension points for future beat sync and BPM-driven
-speed. Audio snapshots are accepted but ignored by the motion.
+active clip through the `clipChanged` signal.
+
+Each clip carries a `beats_per_loop` value (24 for the hip-hop loop, 31 for the
+Samba loop), chosen so both dances run at a comparable speed across the engine's
+50–180 BPM range. `Pipeline.snapshot()` publishes a small read-only
+`music_clock` with the mapped musical tempo, the arranger's absolute beat
+position (heartbeat beat in legacy mode), audio time and paused state. The
+visualizer consumes it through `MusicTiming`/`set_music_timing()`; `push()`
+does the same for normal session snapshots. No engine type crosses into the
+dance panel.
+
+Beat increments drive the pose directly, so tempo changes follow the actual
+musical timeline and cannot accumulate drift. When only BPM is available, the
+target speed (`clip duration × BPM / (60 × beats_per_loop)`) is EMA-smoothed; if
+timing disappears, the last good speed is held instead of freezing. A paused
+transport holds the current pose, a restarted beat clock re-anchors without a
+jump, and loop wraps still alternate clips. `set_phase()`, `set_speed()` and
+`set_beats_per_loop()` remain extension points for future features.
 
 ## MRT2 integration
 

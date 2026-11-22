@@ -24,7 +24,7 @@ from diastole.music.styles import DEFAULT_STYLE_LABEL, STYLE_BY_KEY  # noqa: E40
 from diastole.runtime.pipeline import Pipeline  # noqa: E402
 from diastole.sensors.base import SensorStatus, StaticSensor  # noqa: E402
 from diastole.sensors.simulated import SimulatedHeartRateSensor  # noqa: E402
-from diastole.ui import DanceWidget, MainWindow, dance_fbx  # noqa: E402
+from diastole.ui import DanceWidget, MainWindow, MusicTiming, dance_fbx  # noqa: E402
 from diastole.ui.controller import SessionController  # noqa: E402
 
 
@@ -531,6 +531,144 @@ def test_dance_widget_advances_at_imported_fps(qt_app: QApplication) -> None:
     dance.pause()
 
 
+def test_dance_widget_speed_follows_musical_tempo(qt_app: QApplication) -> None:
+    """One loop spans the clip's configured beats at any mapped BPM."""
+
+    for bpm in (50.0, 75.0, 180.0):
+        dance = DanceWidget()
+        dance.pause()
+        clip = dance.clip
+        assert clip is not None
+        beats = dance.beats_per_loop()
+
+        dance.push(
+            {"music_clock": {"tempo_bpm": bpm, "beat": None, "paused": False}}
+        )
+        expected = clip.duration_seconds * bpm / (60.0 * beats)
+        assert dance.speed() == pytest.approx(expected)
+        assert dance.snapshot["music_clock"]["tempo_bpm"] == bpm
+        dance.close()
+
+
+def test_dance_widget_beat_clock_drives_motion_without_drift(
+    qt_app: QApplication,
+) -> None:
+    """Absolute beat increments move the pose, even across tempo changes."""
+
+    dance = DanceWidget()
+    dance.pause()
+    clip = dance.clip
+    assert clip is not None
+    beats = dance.beats_per_loop()
+
+    dance.set_music_timing(MusicTiming(tempo_bpm=120.0, beat=10.0))
+    start = dance._tick
+    assert dance._tick == pytest.approx(start), "first sync must not jump"
+
+    dance.set_music_timing(MusicTiming(tempo_bpm=120.0, beat=14.0))
+    expected = start + 4.0 / beats * clip.duration_ticks
+    assert dance._tick == pytest.approx(expected)
+
+    before = dance._tick
+    dance.set_music_timing(MusicTiming(tempo_bpm=180.0, beat=19.0))
+    assert dance._tick == pytest.approx(before + 5.0 / beats * clip.duration_ticks)
+    assert dance.speed() > 0
+
+    synced_tick = dance._tick
+    dance._playing = True
+    dance._advance()
+    assert dance._tick == pytest.approx(synced_tick), "the timer must not double-count"
+    dance.close()
+
+
+def test_dance_widget_smooths_tempo_changes(qt_app: QApplication) -> None:
+    """A BPM jump eases in rather than snapping the playback rate."""
+
+    dance = DanceWidget()
+    dance.pause()
+    clip = dance.clip
+    assert clip is not None
+
+    dance.set_music_timing(MusicTiming(tempo_bpm=60.0))
+    before = dance.speed()
+    target = clip.duration_seconds * 180.0 / (60.0 * dance.beats_per_loop())
+
+    dance._last_tempo_update = time.monotonic() - 0.2
+    dance.set_music_timing(MusicTiming(tempo_bpm=180.0))
+    assert before < dance.speed() < target
+    assert dance.speed() < before + 0.3 * (target - before)
+    dance.close()
+
+
+def test_dance_widget_holds_tempo_when_timing_is_missing_or_paused(
+    qt_app: QApplication,
+) -> None:
+    """Missing BPM, pauses and clock restarts must not freeze or jump."""
+
+    dance = DanceWidget()
+    dance.pause()
+    clip = dance.clip
+    assert clip is not None
+    beats = dance.beats_per_loop()
+
+    dance.set_music_timing(MusicTiming(tempo_bpm=120.0, beat=1.0))
+    start = dance._tick
+    dance.set_music_timing(MusicTiming(tempo_bpm=None, beat=None))
+    assert dance.speed() > 0, "the last good tempo must be held"
+
+    dance.set_music_timing(MusicTiming(tempo_bpm=None, beat=1.0, paused=True))
+    assert dance._tick == pytest.approx(start)
+
+    class FakeElapsed:
+        def nsecsElapsed(self) -> int:
+            return 500_000_000
+
+        def restart(self) -> None:
+            pass
+
+    dance._elapsed = FakeElapsed()  # type: ignore[assignment]
+    dance._playing = True
+    dance._advance()
+    assert dance._tick == pytest.approx(start), "pause must hold the pose"
+
+    dance.set_music_timing(MusicTiming(tempo_bpm=120.0, beat=1.0, paused=False))
+    assert dance._tick == pytest.approx(start)
+    dance.set_music_timing(MusicTiming(tempo_bpm=120.0, beat=3.0, paused=False))
+    assert dance._tick == pytest.approx(start + 2.0 / beats * clip.duration_ticks)
+
+    dance.set_music_timing(MusicTiming(tempo_bpm=120.0, beat=120.0))
+    restarted = dance._tick
+    dance.set_music_timing(MusicTiming(tempo_bpm=120.0, beat=2.0))
+    assert dance._tick == pytest.approx(restarted), "a reset beat clock re-anchors"
+    dance.close()
+
+
+def test_dance_widget_beat_sync_alternates_on_loop_boundary(
+    qt_app: QApplication,
+) -> None:
+    """Beat-driven wraps use each clip's own beat relationship."""
+
+    dance = DanceWidget()
+    dance.pause()
+    names = dance.animation_names()
+    first = dance.clip
+    assert first is not None
+    beats = dance.beats_per_loop()
+
+    dance.set_music_timing(MusicTiming(tempo_bpm=120.0, beat=0.0))
+    dance.set_music_timing(MusicTiming(tempo_bpm=120.0, beat=beats))
+    assert dance.clip is not None
+    assert dance.clip.name == names[1]
+    assert dance.beats_per_loop() == pytest.approx(31.0)
+
+    dance.set_beats_per_loop(12.0)
+    assert dance.beats_per_loop() == pytest.approx(12.0)
+    assert dance.speed() == pytest.approx(
+        dance.clip.duration_seconds * 120.0 / (60.0 * 12.0)
+    )
+    dance.close()
+
+
 def test_dance_widget_alternates_between_clips(qt_app: QApplication) -> None:
     """A completed loop switches to the other dance and cycles back."""
 
@@ -684,6 +822,11 @@ def test_gui_session_streams_snapshots_and_controls(
     assert pipeline.config.mix.heartbeat_gain == pytest.approx(1.8)
     assert pipeline.layers is not None
     assert pipeline.layers.mixer.gain_heart.target == pytest.approx(1.8)
+
+    clock = pipeline.snapshot()["music_clock"]
+    assert clock["tempo_bpm"] > 0
+    assert clock["beat"] is not None
+    assert clock["paused"] is False
 
     window.style_buttons["rock"].click()
     _pump(qt_app, 0.05)

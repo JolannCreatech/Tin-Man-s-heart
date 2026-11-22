@@ -6,16 +6,23 @@ The widget keeps the existing single-window PyQt5 layout: it is an ordinary
 animation tick; this module only projects them, fills them with solid black over
 a light animated magenta/cyan/yellow wash.
 
-The loaded clips alternate automatically at each loop boundary.  There is
-deliberately no music sync or BPM control here yet: ``push()``, ``set_phase()``,
-``set_speed()`` and ``set_animation()`` are the small API future iterations can
-use without changing the widget or the main window again.
+The loaded clips alternate automatically at each loop boundary.  Musical timing
+arrives through the small :class:`MusicTiming` interface carried by session
+snapshots; the widget never reaches into the generation engine.  When the
+pipeline exposes an absolute beat clock, animation time is driven from its
+increments so tempo changes cannot accumulate drift.  BPM alone is used as a
+smoothed fallback, and the last good speed is held if timing goes missing.
+
+``set_phase()``, ``set_speed()`` and ``set_animation()`` remain extension points
+for future features; the beat relationship itself is animation metadata.
 """
 
 from __future__ import annotations
 
 import math
+import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from PyQt5.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import (
@@ -43,6 +50,14 @@ _PALETTE = {
 }
 _GRID = QColor(28, 54, 82, 28)
 _MUTED = QColor(28, 52, 76, 190)
+
+# Tempo smoothing for BPM-only fallback.  Beat-driven motion needs no smoothing:
+# it follows the arrangement's integrated beat clock directly.
+_TEMPO_TAU_SECONDS = 0.8
+_MAX_TEMPO_STEP_SECONDS = 0.4
+_BEAT_SYNC_TIMEOUT_SECONDS = 0.5
+_MAX_BEAT_STEP = 64.0
+
 # Fixed anchors keep all three hues present in every frame; only their centres
 # breathe slowly.  Positions are fractions of the panel.
 _GLOWS = (
@@ -56,6 +71,44 @@ def _faded(color: QColor, alpha: int) -> QColor:
     faded = QColor(color)
     faded.setAlpha(alpha)
     return faded
+
+
+def _finite(value: object) -> float | None:
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+@dataclass(frozen=True)
+class MusicTiming:
+    """Timing the dance panel needs, with no engine types attached.
+
+    ``tempo_bpm`` is the mapped *musical* tempo (not the raw heart rate).
+    ``beat`` is an absolute, monotonically increasing musical beat position when
+    the engine exposes one.  ``paused`` freezes the pose without losing sync.
+    """
+
+    tempo_bpm: float | None = None
+    beat: float | None = None
+    paused: bool = False
+
+    @classmethod
+    def from_snapshot(cls, snapshot: dict) -> "MusicTiming":
+        """Extract timing from a pipeline snapshot without importing pipeline."""
+
+        snapshot = snapshot or {}
+        clock = snapshot.get("music_clock") or {}
+        latest = snapshot.get("latest") or {}
+        tempo = _finite(clock.get("tempo_bpm"))
+        if tempo is None:
+            tempo = _finite(latest.get("tempo"))
+        return cls(
+            tempo_bpm=tempo,
+            beat=_finite(clock.get("beat")),
+            paused=bool(clock.get("paused", snapshot.get("paused", False))),
+        )
 
 
 class DanceWidget(QWidget):
@@ -86,9 +139,21 @@ class DanceWidget(QWidget):
         self._clip_index = 0
         self._clip: DanceClip | None = self._clips[0] if self._clips else None
         self._framing_span = self._common_span()
+        self._beats_per_loop = {
+            clip.name: max(1.0, float(clip.beats_per_loop)) for clip in self._clips
+        }
 
         self._snapshot: dict = {}
         self._speed = 1.0
+        self._sync_speed = 1.0
+        self._speed_scale = 1.0
+        self._music_tempo: float | None = None
+        self._smoothed_tempo: float | None = None
+        self._last_tempo_update = 0.0
+        self._last_music_beat: float | None = None
+        self._last_music_update = 0.0
+        self._music_paused = False
+        self._beat_synced = False
         self._playing = True
         self._tick = float(self._clip.start_tick) if self._clip else 0.0
         self._elapsed = QElapsedTimer()
@@ -115,25 +180,37 @@ class DanceWidget(QWidget):
 
     @property
     def snapshot(self) -> dict:
-        """Last snapshot handed over by the session (future sync hook)."""
+        """Last session snapshot handed over to the visualizer."""
 
         return self._snapshot
 
     @property
     def phase(self) -> float:
-        """Normalised loop position, 0..1 (future beat-sync hook)."""
+        """Normalised loop position, 0..1."""
 
         if self._clip is None or self._clip.duration_ticks <= 0:
             return 0.0
         return (self._tick - self._clip.start_tick) / self._clip.duration_ticks
 
     def push(self, snapshot: dict) -> None:
-        """Accept a session snapshot without coupling motion to audio yet."""
+        """Accept a session snapshot and apply its musical timing."""
 
         self._snapshot = snapshot or {}
+        self.set_music_timing(MusicTiming.from_snapshot(self._snapshot))
+
+    def set_music_timing(self, timing: MusicTiming) -> None:
+        """Feed musical timing into the dance clock.
+
+        This is the visualizer's clean interface to the transport: no pipeline,
+        engine, timeline or mixer object is needed.  A missing tempo keeps the
+        last smoothed speed; a missing beat falls back to that smoothed speed.
+        """
+
+        self._apply_music_timing(timing)
 
     def play(self) -> None:
         self._playing = True
+        self._music_paused = False
         self._elapsed.restart()
         if self._clip is not None and not self._timer.isActive():
             self._timer.start()
@@ -146,21 +223,50 @@ class DanceWidget(QWidget):
         return self._playing
 
     def speed(self) -> float:
+        """Effective playback multiplier, including BPM sync and user scale."""
+
         return self._speed
 
     def set_speed(self, speed: float) -> None:
-        """Playback multiplier (future BPM hook); 1.0 is the imported tempo."""
+        """User playback multiplier; BPM sync scales this value."""
 
-        self._speed = max(0.0, float(speed))
+        value = _finite(speed)
+        self._speed_scale = max(0.0, value or 0.0)
+        self._refresh_sync_speed()
+
+    def beats_per_loop(self, name: str | None = None) -> float:
+        """Musical beats occupied by one animation cycle."""
+
+        clip = self._clip if name is None else next(
+            (item for item in self._clips if item.name == name), None
+        )
+        if clip is None:
+            raise ValueError(f"unknown dance animation {name!r}")
+        return self._beats_per_loop.get(clip.name, clip.beats_per_loop)
+
+    def set_beats_per_loop(self, beats: float, name: str | None = None) -> None:
+        """Adjust the beat relationship for one (or the current) animation."""
+
+        value = _finite(beats)
+        if value is None or value <= 0:
+            raise ValueError("beats_per_loop must be a positive number")
+        clip = self._clip if name is None else next(
+            (item for item in self._clips if item.name == name), None
+        )
+        if clip is None:
+            raise ValueError(f"unknown dance animation {name!r}")
+        self._beats_per_loop[clip.name] = value
+        self._refresh_sync_speed()
 
     def set_phase(self, phase: float) -> None:
-        """Jump to a normalised point in the loop (future beat-sync hook)."""
+        """Jump to a normalised point in the loop and re-anchor beat sync."""
 
         if self._clip is None:
             return
         self._tick = self._clip.loop_tick(
             self._clip.start_tick + self._clip.duration_ticks * float(phase)
         )
+        self._last_music_beat = None
         self._elapsed.restart()
         self.update()
 
@@ -178,10 +284,67 @@ class DanceWidget(QWidget):
             self._clip_index = index
             self._clip = clip
             self._tick = float(clip.start_tick)
+            self._refresh_sync_speed()
             self.clipChanged.emit(clip.name)
             self.update()
             return
         raise ValueError(f"unknown dance animation {name!r}")
+
+    # -- sync ---------------------------------------------------------------
+    def _refresh_sync_speed(self) -> None:
+        clip = self._clip
+        if clip is not None and self._smoothed_tempo is not None:
+            beats = self._beats_per_loop.get(clip.name, clip.beats_per_loop)
+            if beats > 0 and clip.duration_seconds > 0:
+                self._sync_speed = (
+                    clip.duration_seconds * self._smoothed_tempo / (60.0 * beats)
+                )
+        self._speed = self._sync_speed * self._speed_scale
+
+    def _apply_music_timing(self, timing: MusicTiming) -> None:
+        now = time.monotonic()
+        self._last_music_update = now
+        self._music_paused = timing.paused
+
+        tempo = timing.tempo_bpm
+        if tempo is not None and tempo > 0:
+            self._music_tempo = tempo
+            if self._smoothed_tempo is None:
+                self._smoothed_tempo = tempo
+                self._last_tempo_update = now
+            else:
+                elapsed = min(
+                    _MAX_TEMPO_STEP_SECONDS, max(0.0, now - self._last_tempo_update)
+                )
+                alpha = 1.0 - math.exp(-elapsed / _TEMPO_TAU_SECONDS)
+                self._smoothed_tempo += alpha * (tempo - self._smoothed_tempo)
+                self._last_tempo_update = now
+        self._refresh_sync_speed()
+
+        beat = timing.beat
+        if beat is None or self._clip is None or timing.paused:
+            self._beat_synced = False
+            return
+
+        # A backwards jump means a new session restarted the beat clock.  Anchor
+        # to the current pose instead of jumping the character.
+        if self._last_music_beat is None or beat < self._last_music_beat:
+            self._last_music_beat = beat
+            self._beat_synced = True
+            return
+
+        delta_beats = beat - self._last_music_beat
+        self._last_music_beat = beat
+        self._beat_synced = True
+        clip = self._clip
+        if delta_beats <= 0 or delta_beats >= _MAX_BEAT_STEP:
+            return
+        beats = self._beats_per_loop.get(clip.name, clip.beats_per_loop)
+        if beats <= 0 or clip.duration_ticks <= 0:
+            return
+        ticks = delta_beats / beats * clip.duration_ticks
+        self._advance_by_ticks(ticks)
+        self.update()
 
     # -- Qt events ---------------------------------------------------------
     def _select_next_clip(self) -> None:
@@ -190,6 +353,7 @@ class DanceWidget(QWidget):
         self._clip_index = (self._clip_index + 1) % len(self._clips)
         self._clip = self._clips[self._clip_index]
         self._tick = float(self._clip.start_tick)
+        self._refresh_sync_speed()
         self.clipChanged.emit(self._clip.name)
 
     def _advance_by_ticks(self, ticks: float) -> None:
@@ -209,6 +373,19 @@ class DanceWidget(QWidget):
             return
         seconds = self._elapsed.nsecsElapsed() / 1_000_000_000
         self._elapsed.restart()
+
+        # Fresh beat snapshots already moved the pose; doing timer work here as
+        # well would double-count.  If snapshots stop, fall back to the smoothed
+        # tempo so the dance keeps moving instead of freezing.
+        timing_age = time.monotonic() - self._last_music_update
+        beat_is_fresh = self._beat_synced and timing_age < _BEAT_SYNC_TIMEOUT_SECONDS
+        timing_stale = timing_age >= _BEAT_SYNC_TIMEOUT_SECONDS
+        if beat_is_fresh or (self._music_paused and not timing_stale):
+            self.update()
+            return
+        self._beat_synced = False
+        if timing_stale:
+            self._music_paused = False
         advance = seconds * self._clip.ticks_per_second * self._speed
         self._advance_by_ticks(advance)
         self.update()

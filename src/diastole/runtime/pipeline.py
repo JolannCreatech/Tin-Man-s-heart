@@ -690,6 +690,12 @@ class Pipeline:
 
     def snapshot(self) -> dict:
         snap = self.metrics.snapshot()
+        latest = snap.get("latest", {}) or {}
+        beat = None
+        if self.arranger is not None:
+            beat = self.arranger.beat
+        elif self.layers is not None:
+            beat = self.layers.heartbeat.beat
         snap.update(
             {
                 "audio_mode": self.player.mode,
@@ -720,6 +726,15 @@ class Pipeline:
                     if self.layers is not None
                     else None
                 ),
+                # Clean, read-only timing for consumers such as the dance panel.
+                # The arranger clock drives the accompaniment; the heartbeat
+                # clock is the fallback in legacy mode.
+                "music_clock": {
+                    "tempo_bpm": latest.get("tempo"),
+                    "beat": round(beat, 3) if beat is not None else None,
+                    "audio_time": latest.get("t"),
+                    "paused": self.paused,
+                },
             }
         )
         return snap

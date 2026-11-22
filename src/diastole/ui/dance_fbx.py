@@ -353,6 +353,7 @@ class DanceClip:
     end_tick: int
     ticks_per_second: int
     bounds: tuple[float, float, float, float]
+    beats_per_loop: float = 4.0
 
     @property
     def duration_ticks(self) -> int:
@@ -639,21 +640,45 @@ def find_clip_path() -> Path | None:
     return paths[0] if paths else None
 
 
-_CLIP_CACHE: dict[tuple[Path, str | None], DanceClip] = {}
+_CLIP_CACHE: dict[tuple[Path, str | None, float | None], DanceClip] = {}
+
+# A loop's musical length is per-animation metadata, not a global assumption.
+# These values keep both bundled dances at a comparable speed across the
+# engine's 50..180 BPM range (~0.53x at 50 BPM, ~1.9x at 180 BPM).
+_BUNDLED_BEATS_PER_LOOP = {
+    "Snake Hip Hop Dance": 24.0,
+    "Samba Dancing": 31.0,
+}
+_DEFAULT_SYNC_TEMPO_BPM = 75.0
 
 
-def load_clip(path: Path, mesh_donor: DanceClip | None = None) -> DanceClip:
-    """Load one FBX, optionally borrowing the skin from another clip."""
+def load_clip(
+    path: Path,
+    mesh_donor: DanceClip | None = None,
+    *,
+    beats_per_loop: float | None = None,
+) -> DanceClip:
+    """Load one FBX, optionally borrowing the skin from another clip.
 
-    key = (Path(path), mesh_donor.name if mesh_donor else None)
+    ``beats_per_loop`` declares the musical length of one animation cycle.  When
+    omitted, it is estimated from the clip duration at a reference tempo so a
+    newly bundled animation still gets a sane starting relationship.
+    """
+
+    key = (Path(path), mesh_donor.name if mesh_donor else None, beats_per_loop)
     clip = _CLIP_CACHE.get(key)
     if clip is None:
-        clip = _load_clip(path, mesh_donor)
+        clip = _load_clip(path, mesh_donor, beats_per_loop=beats_per_loop)
         _CLIP_CACHE[key] = clip
     return clip
 
 
-def _load_clip(path: Path, mesh_donor: DanceClip | None = None) -> DanceClip:
+def _load_clip(
+    path: Path,
+    mesh_donor: DanceClip | None = None,
+    *,
+    beats_per_loop: float | None = None,
+) -> DanceClip:
     """Parse one FBX into an immutable, reusable dance clip."""
 
     path = Path(path)
@@ -896,6 +921,19 @@ def _load_clip(path: Path, mesh_donor: DanceClip | None = None) -> DanceClip:
         channels = _retarget_channels(source_models, channels, mesh_donor.models)
         models = mesh_donor.models
 
+    if beats_per_loop is None:
+        beats_per_loop = max(
+            4.0,
+            round(
+                (end_tick - start_tick)
+                / max(ticks_per_second, 1)
+                * _DEFAULT_SYNC_TEMPO_BPM
+                / 60.0,
+                1,
+            ),
+        )
+    beats_per_loop = max(1.0, float(beats_per_loop))
+
     clip = DanceClip(
         name=path.stem,
         mesh=mesh,
@@ -907,6 +945,7 @@ def _load_clip(path: Path, mesh_donor: DanceClip | None = None) -> DanceClip:
         end_tick=end_tick,
         ticks_per_second=ticks_per_second,
         bounds=(0.0, 0.0, 1.0, 1.0),
+        beats_per_loop=beats_per_loop,
     )
 
     # A stable framing envelope avoids camera jitter during the dance.
@@ -937,7 +976,13 @@ def load_default_clips() -> tuple[DanceClip, ...]:
     clips: list[DanceClip] = []
     for path in paths:
         donor = clips[0] if clips else None
-        clips.append(load_clip(path, mesh_donor=donor))
+        clips.append(
+            load_clip(
+                path,
+                mesh_donor=donor,
+                beats_per_loop=_BUNDLED_BEATS_PER_LOOP.get(path.stem),
+            )
+        )
     return tuple(clips)
 
 
