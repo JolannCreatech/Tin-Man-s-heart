@@ -325,6 +325,8 @@ class AudioConfig:
     sample_rate: int = SAMPLE_RATE
     channels: int = 2
     block_seconds: float = 0.02
+    # Device latency is left at the driver default unless explicitly requested.
+    latency: float | str | None = None
     buffer_seconds: float = 1.6
     start_threshold_seconds: float = 0.75
     target_fill_fraction: float = 0.85

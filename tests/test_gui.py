@@ -643,6 +643,44 @@ def test_dance_widget_holds_tempo_when_timing_is_missing_or_paused(
     dance.close()
 
 
+def test_dance_widget_throttles_when_audio_is_under_pressure(
+    qt_app: QApplication,
+) -> None:
+    """The visualizer yields frame budget to the audio path when needed."""
+
+    dance = DanceWidget()
+    dance.pause()
+    assert dance.frame_interval == 40
+
+    dance.set_music_timing(MusicTiming(underruns=1))
+    assert dance.frame_interval == 100
+
+    # A low buffer keeps the visualizer throttled even without new underruns.
+    dance._audio_pressure_until = 0.0
+    dance._set_frame_interval(40)
+    dance.set_music_timing(MusicTiming(buffer_fraction=0.1))
+    assert dance.frame_interval == 100
+    dance.close()
+
+
+def test_dance_widget_adapts_interval_to_paint_cost(qt_app: QApplication) -> None:
+    """Expensive frames lower visual FPS; cheap frames let it recover."""
+
+    dance = DanceWidget()
+    dance.pause()
+    for _ in range(4):
+        dance._adapt_frame_rate(30.0)
+    assert dance.frame_interval > 40
+
+    dance._audio_pressure_until = 0.0
+    throttled = dance.frame_interval
+    for _ in range(30):
+        dance._adapt_frame_rate(3.0)
+    assert dance.frame_interval < throttled
+    assert dance.frame_interval >= 33
+    dance.close()
+
+
 def test_dance_widget_beat_sync_alternates_on_loop_boundary(
     qt_app: QApplication,
 ) -> None:

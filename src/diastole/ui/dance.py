@@ -24,15 +24,15 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from PyQt5.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import QElapsedTimer, QRectF, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import (
     QBrush,
     QColor,
     QFont,
     QLinearGradient,
     QPainter,
+    QPainterPath,
     QPen,
-    QPolygonF,
     QRadialGradient,
 )
 from PyQt5.QtWidgets import QWidget
@@ -57,6 +57,12 @@ _TEMPO_TAU_SECONDS = 0.8
 _MAX_TEMPO_STEP_SECONDS = 0.4
 _BEAT_SYNC_TIMEOUT_SECONDS = 0.5
 _MAX_BEAT_STEP = 64.0
+
+# Adaptive visualizer budget: never starve the audio generation thread.
+_MIN_FRAME_INTERVAL_MS = 33
+_MAX_FRAME_INTERVAL_MS = 100
+_SLOW_PAINT_MS = 14.0
+_FAST_PAINT_MS = 8.0
 
 # Fixed anchors keep all three hues present in every frame; only their centres
 # breathe slowly.  Positions are fractions of the panel.
@@ -93,6 +99,8 @@ class MusicTiming:
     tempo_bpm: float | None = None
     beat: float | None = None
     paused: bool = False
+    underruns: int = 0
+    buffer_fraction: float | None = None
 
     @classmethod
     def from_snapshot(cls, snapshot: dict) -> "MusicTiming":
@@ -104,10 +112,13 @@ class MusicTiming:
         tempo = _finite(clock.get("tempo_bpm"))
         if tempo is None:
             tempo = _finite(latest.get("tempo"))
+        underruns = _finite(snapshot.get("underruns"))
         return cls(
             tempo_bpm=tempo,
             beat=_finite(clock.get("beat")),
             paused=bool(clock.get("paused", snapshot.get("paused", False))),
+            underruns=int(underruns or 0),
+            buffer_fraction=_finite(snapshot.get("buffer_fraction")),
         )
 
 
@@ -154,6 +165,12 @@ class DanceWidget(QWidget):
         self._last_music_update = 0.0
         self._music_paused = False
         self._beat_synced = False
+        self._frame_interval_ms = 40
+        self._paint_cost_ms = 10.0
+        self._slow_frames = 0
+        self._fast_frames = 0
+        self._audio_pressure_until = 0.0
+        self._last_underruns = 0
         self._playing = True
         self._tick = float(self._clip.start_tick) if self._clip else 0.0
         self._elapsed = QElapsedTimer()
@@ -222,6 +239,12 @@ class DanceWidget(QWidget):
     def is_playing(self) -> bool:
         return self._playing
 
+    @property
+    def frame_interval(self) -> int:
+        """Current adaptive repaint interval in milliseconds."""
+
+        return self._frame_interval_ms
+
     def speed(self) -> float:
         """Effective playback multiplier, including BPM sync and user scale."""
 
@@ -268,7 +291,7 @@ class DanceWidget(QWidget):
         )
         self._last_music_beat = None
         self._elapsed.restart()
-        self.update()
+        self._request_update()
 
     def animation_names(self) -> tuple[str, ...]:
         """Names of every loaded clip, in automatic alternation order."""
@@ -286,11 +309,48 @@ class DanceWidget(QWidget):
             self._tick = float(clip.start_tick)
             self._refresh_sync_speed()
             self.clipChanged.emit(clip.name)
-            self.update()
+            self._request_update()
             return
         raise ValueError(f"unknown dance animation {name!r}")
 
-    # -- sync ---------------------------------------------------------------
+    # -- sync / adaptation --------------------------------------------------
+    def _set_frame_interval(self, milliseconds: int) -> None:
+        value = int(
+            max(_MIN_FRAME_INTERVAL_MS, min(_MAX_FRAME_INTERVAL_MS, milliseconds))
+        )
+        if value == self._frame_interval_ms:
+            return
+        self._frame_interval_ms = value
+        if self._timer.isActive():
+            self._timer.setInterval(value)
+
+    def _adapt_frame_rate(self, paint_ms: float) -> None:
+        """Trade visual FPS for headroom when painting gets expensive."""
+
+        self._paint_cost_ms += 0.15 * (paint_ms - self._paint_cost_ms)
+        if time.monotonic() < self._audio_pressure_until:
+            self._set_frame_interval(_MAX_FRAME_INTERVAL_MS)
+            self._slow_frames = self._fast_frames = 0
+            return
+        if self._paint_cost_ms > _SLOW_PAINT_MS:
+            self._slow_frames += 1
+            self._fast_frames = 0
+            if self._slow_frames >= 3:
+                self._set_frame_interval(self._frame_interval_ms + 10)
+                self._slow_frames = 0
+        elif self._paint_cost_ms < _FAST_PAINT_MS:
+            self._fast_frames += 1
+            self._slow_frames = 0
+            if self._fast_frames >= 20:
+                self._set_frame_interval(self._frame_interval_ms - 5)
+                self._fast_frames = 0
+        else:
+            self._slow_frames = self._fast_frames = 0
+
+    def _request_update(self) -> None:
+        if self.isVisible() and not self.isMinimized():
+            self.update()
+
     def _refresh_sync_speed(self) -> None:
         clip = self._clip
         if clip is not None and self._smoothed_tempo is not None:
@@ -305,6 +365,18 @@ class DanceWidget(QWidget):
         now = time.monotonic()
         self._last_music_update = now
         self._music_paused = timing.paused
+
+        # Audio health is part of the timing snapshot; use it only to throttle
+        # the secondary visualizer, never to change the music itself.
+        if timing.underruns > self._last_underruns:
+            self._audio_pressure_until = now + 3.0
+        if timing.underruns < self._last_underruns:
+            self._audio_pressure_until = 0.0  # a new session reset the counter
+        self._last_underruns = timing.underruns
+        if timing.buffer_fraction is not None and timing.buffer_fraction < 0.25:
+            self._audio_pressure_until = max(self._audio_pressure_until, now + 1.0)
+        if now < self._audio_pressure_until:
+            self._set_frame_interval(_MAX_FRAME_INTERVAL_MS)
 
         tempo = timing.tempo_bpm
         if tempo is not None and tempo > 0:
@@ -344,7 +416,7 @@ class DanceWidget(QWidget):
             return
         ticks = delta_beats / beats * clip.duration_ticks
         self._advance_by_ticks(ticks)
-        self.update()
+        self._request_update()
 
     # -- Qt events ---------------------------------------------------------
     def _select_next_clip(self) -> None:
@@ -381,16 +453,16 @@ class DanceWidget(QWidget):
         beat_is_fresh = self._beat_synced and timing_age < _BEAT_SYNC_TIMEOUT_SECONDS
         timing_stale = timing_age >= _BEAT_SYNC_TIMEOUT_SECONDS
         if beat_is_fresh or (self._music_paused and not timing_stale):
-            self.update()
             return
         self._beat_synced = False
         if timing_stale:
             self._music_paused = False
         advance = seconds * self._clip.ticks_per_second * self._speed
         self._advance_by_ticks(advance)
-        self.update()
+        self._request_update()
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        started = time.perf_counter()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
         rect = QRectF(self.rect())
@@ -399,6 +471,8 @@ class DanceWidget(QWidget):
             self._paint_error(painter, rect)
         else:
             self._paint_character(painter, rect)
+        painter.end()
+        self._adapt_frame_rate((time.perf_counter() - started) * 1_000.0)
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt naming
         self._timer.stop()
@@ -466,14 +540,35 @@ class DanceWidget(QWidget):
         screen_x = rect.center().x() + (points[:, 0] - center_x) * scale
         screen_y = ground_y - (points[:, 1] - min_y) * scale
 
+        # One path instead of ~17k QPolygonF/QPointF objects per frame.  The
+        # mesh has mixed polygon winding, so normalise each subpath before a
+        # winding-fill union; otherwise overlapping faces cancel out.
+        xs = screen_x.tolist()
+        ys = screen_y.tolist()
+        path = QPainterPath()
+        path.setFillRule(Qt.WindingFill)
+        for polygon in clip.mesh.polygons:
+            area = 0.0
+            last_x, last_y = xs[polygon[-1]], ys[polygon[-1]]
+            for index in polygon:
+                x, y = xs[index], ys[index]
+                area += last_x * y - x * last_y
+                last_x, last_y = x, y
+            if area < 0:
+                polygon = polygon[::-1]
+            first = polygon[0]
+            path.moveTo(xs[first], ys[first])
+            for index in polygon[1:]:
+                path.lineTo(xs[index], ys[index])
+            path.closeSubpath()
+
+        # Antialiasing a 17k-subpath fill costs ~40 ms offscreen.  A crisp
+        # silhouette is visually sufficient here and keeps the UI off the
+        # audio thread's CPU budget.
+        painter.setRenderHint(QPainter.Antialiasing, False)
         painter.setPen(Qt.NoPen)
         painter.setBrush(QBrush(QColor("#000000")))
-        for polygon in clip.mesh.polygons:
-            painter.drawPolygon(
-                QPolygonF(
-                    [QPointF(float(screen_x[index]), float(screen_y[index])) for index in polygon]
-                )
-            )
+        painter.drawPath(path)
 
     def _paint_error(self, painter: QPainter, rect: QRectF) -> None:
         painter.setPen(QPen(_MUTED))

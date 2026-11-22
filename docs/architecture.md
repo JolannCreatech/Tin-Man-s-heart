@@ -66,7 +66,7 @@ bus so it can be mixed and ducked independently.
 | sensor | 4 Hz (simulated) or BLE notifications (Garmin) | Acquisition; timestamps each reading. `src/diastole/connection/` provides both sources through the same `HeartRateSensor` interface. |
 | generation | up to 25 Hz | Owns the MRT2 state, arranger/scheduler, synth voice scheduling, metrics and MIDI snapshots. |
 | playback | 20 ms blocks | Drains the ring buffer, renders heartbeat + accompaniment, mixes/limits, writes the device and the WAV. Never runs inference. |
-| CLI/dashboard | 5 Hz | Reads immutable snapshots, sends commands. With `--gui`, the Qt thread polls snapshots at ~16 Hz and sends slider/combo changes into the pipeline; it never runs inference. |
+| CLI/dashboard | 5 Hz | Reads immutable snapshots, sends commands. With `--gui`, the Qt thread polls snapshots at ~10 Hz (100 ms) and sends slider/combo changes into the pipeline; it never runs inference. |
 
 - Ring buffer capacity: **1.6 s**. Target fill 85%; pre-roll fills at least
   0.75 s (19 frames at 40 ms) before the playback thread starts.
@@ -75,6 +75,10 @@ bus so it can be mixed and ducked independently.
 - Underruns are faded in/out over 64 samples instead of producing a hard click.
 - A slow first inference cannot create an audible startup gap because playback
   starts only after pre-roll.
+- `AudioConfig.latency` (default `None`, the driver default) is passed straight
+  to `sounddevice.OutputStream`. The device block stays at 20 ms (one block per
+  40 ms MRT2 frame) so the mixed samples remain bit-identical; lowering the
+  latency is opt-in for hosts that need it.
 
 `AudioPlayer.mode` records the backend selected for the session
 (`sounddevice` or `simulated`). It is not overwritten on stop, and
@@ -130,6 +134,72 @@ timing disappears, the last good speed is held instead of freezing. A paused
 transport holds the current pose, a restarted beat clock re-anchors without a
 jump, and loop wraps still alternate clips. `set_phase()`, `set_speed()` and
 `set_beats_per_loop()` remain extension points for future features.
+
+## Real-time performance and adaptive visualizer
+
+The dance panel is deliberately secondary to audio. Profiling on Apple M2
+(8 CPUs, MLX 0.31.1) with real `mrt2_small` inference and a headless Qt dance
+widget established where the time actually goes before any code changed:
+
+| Path | Before | After |
+|---|---|---|
+| `DanceClip.pose()` (skinning) | 7.4 ms/call, ~2030 NumPy allocations | 2.9–3.0 ms/call |
+| Full widget paint (offscreen software raster) | 50–54 ms | 31 ms |
+| `QPolygonF`/`QPointF` construction | 34.3 ms/frame (~86 600 Qt objects) | none (single path) |
+| Effective visualizer rate | ~19 fps | adapts; 30 fps when cheap, ≥10 fps under load |
+| Real MRT2 `step()` | 24.6 ms mean / 25.8 ms p95 (40 ms budget) | unchanged |
+| Live real MRT2 + dance | — | **0 underruns, 0 dropped frames**, buffer held at 0.85 |
+
+What was measured, not assumed:
+
+- **MLX inference is the dominant steady load** (~24–25 ms every 40 ms frame,
+  ~62 % duty). There is no app-level thread-count setting; the observed 16
+  threads are MLX/Metal internals, and MLX 0.31 exposes no thread-pool API.
+  Forcing CPU inference was slower and is not output-preserving, so the model,
+  generation algorithm and sound were left untouched.
+- **Locks and snapshot FFT are not bottlenecks.** Ring/metrics/monitor lock
+  waits stayed under 0.03 ms; the 1024-point FFT in `AudioMonitor.snapshot()`
+  costs 0.6–2.1 ms. Raising the Qt snapshot poll from 60 ms to 100 ms cut this
+  main-thread work roughly 40 % with no visible UI change.
+- **Playback is the real underrun risk**: a Python thread with blocking
+  `sounddevice.write()` in 20 ms blocks. The 1.6 s ring and 85 % target fill
+  already absorb inference spikes (one 80 ms frame was observed without any
+  underrun). The mixer produces bit-identical output for 20 ms and 40 ms
+  device blocks, so block size and latency are configurable rather than
+  blindly increased; `block_seconds` stays at 0.02 because 0.04 perturbs the
+  limiter statistics that the extreme-BPM tests pin.
+
+Dance-side optimizations, all confined to the measured hot paths:
+
+- `ui/dance_fbx.py` caches every static datum at load (`_ClipCache` /
+  `_ModelStatic` / `_SkinSlot`): pre/post/scale matrices, world hierarchy,
+  inverse-bind matrices and the constant homogeneous vertex block. Per frame it
+  builds worlds with direct Euler math (`_euler_into`), batches bone-delta
+  matrix products, skips zero-weight slots (87 % of vertices have one
+  influence) and computes in float32. Tests assert the fast Euler path matches
+  the reference and animation still matches Blender's importer.
+- `ui/dance.py` replaces ~17 000 `drawPolygon` calls and ~86 600 Qt point
+  objects with one `QPainterPath`. Polygon winding is normalised before a
+  winding-fill union — without it the mixed-winding faces cancel and the
+  silhouette disappears. Antialiasing is disabled for the silhouette only
+  (the background keeps it): a 17 k-subpath antialiased fill alone cost
+  ~40 ms offscreen versus ~4 ms without.
+- `DanceWidget` now adapts: `frame_interval` lives in 33–100 ms. Underruns or a
+  buffer fraction below 0.25 force the 100 ms floor for ~3 s; paint cost above
+  14 ms ratchets the interval up in 10 ms steps and cheap frames let it recover
+  in 5 ms steps. Hidden/minimized widgets skip `update()` and redundant
+  beat-sync repaints were removed. The music pipeline never reads visualizer
+  state; the dependency is one-way only.
+
+The integrated PyQt/QPainter architecture was kept. A GPU renderer
+(`QOpenGLWidget`, instanced triangles) could theoretically cut paint below
+10 ms, but it adds an OpenGL context/state path that competes with MLX for the
+same GPU and cannot be validated in the headless test environment; a separate
+process or Web/Three.js renderer would multiply integration cost for no
+feature gain. With the measured fixes the widget fits the frame budget and
+audio stays glitch-free, so the simpler single-window design remains the right
+trade-off. Remaining limitations and reproduction steps are in
+`docs/testing.md`.
 
 ## MRT2 integration
 

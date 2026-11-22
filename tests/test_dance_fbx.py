@@ -120,6 +120,17 @@ def test_animated_vertices_match_blender_reference(clip: fbx.DanceClip) -> None:
     "angles",
     [(12.3, -45.6, 78.9), (0.0, 0.0, 0.0), (179.9, -0.1, 45.0)],
 )
+def test_direct_euler_matches_reference(angles: tuple[float, float, float]) -> None:
+    """The allocation-free Euler path must stay identical to the reference."""
+
+    target = np.empty((4, 4), dtype=np.float64)
+    assert np.allclose(fbx._euler_into(angles, target), fbx._euler(angles), atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "angles",
+    [(12.3, -45.6, 78.9), (0.0, 0.0, 0.0), (179.9, -0.1, 45.0)],
+)
 def test_order_zero_euler_round_trip(angles: tuple[float, float, float]) -> None:
     """Retargeting needs an exact inverse for FBX's Rz @ Ry @ Rx convention."""
 

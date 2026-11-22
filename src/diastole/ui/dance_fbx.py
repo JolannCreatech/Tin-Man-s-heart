@@ -340,6 +340,40 @@ class _Mesh:
 
 
 @dataclass(frozen=True)
+class _SkinSlot:
+    """Only the vertices that actually use one skinning slot."""
+
+    rows: np.ndarray
+    bones: np.ndarray
+    weights: np.ndarray
+
+
+@dataclass(frozen=True)
+class _ModelStatic:
+    """Per-model data that never changes during a clip."""
+
+    pre: np.ndarray
+    post_inverse: np.ndarray
+    scale: np.ndarray
+    right: np.ndarray
+    animated_scale: bool
+
+
+@dataclass(frozen=True)
+class _ClipCache:
+    """Precomputed, immutable skinning data for one clip."""
+
+    model_order: tuple[str, ...]
+    parents: tuple[int, ...]
+    statics: tuple[_ModelStatic, ...]
+    bone_rows: tuple[int, ...]
+    inverse_bind: np.ndarray
+    mesh_world_row: int
+    homogeneous: np.ndarray
+    slots: tuple[_SkinSlot, ...]
+
+
+@dataclass(frozen=True)
 class DanceClip:
     """One skinned mesh plus one looping animation, ready for QPainter."""
 
@@ -354,6 +388,7 @@ class DanceClip:
     ticks_per_second: int
     bounds: tuple[float, float, float, float]
     beats_per_loop: float = 4.0
+    _cache: _ClipCache | None = None
 
     @property
     def duration_ticks(self) -> int:
@@ -379,24 +414,30 @@ class DanceClip:
         """Return world-space vertices for ``tick`` as an ``(N, 3)`` array."""
 
         tick = self.loop_tick(tick)
-        globals_m = _global_matrices(self, tick)
-        deltas = np.stack(
-            [
-                globals_m[name] @ inverse
-                for name, inverse in zip(self.bone_names, self.inverse_bind)
-            ]
-        )
-        mesh = self.mesh
-        homogeneous = np.concatenate(
-            [mesh.vertices, np.ones((len(mesh.vertices), 1), dtype=np.float32)], axis=1
-        )
-        total = np.zeros_like(homogeneous, dtype=np.float64)
-        for slot in range(mesh.bone_indices.shape[1]):
-            transform = deltas[mesh.bone_indices[:, slot]]
-            transformed = np.einsum("nij,nj->ni", transform, homogeneous)
-            total += transformed * mesh.weights[:, slot : slot + 1]
-        final = (globals_m.get(mesh.mesh_model, np.eye(4)) @ total.T).T
-        return final[:, :3].astype(np.float32, copy=False)
+        cache = self._cache
+        if cache is None:
+            cache = _build_clip_cache(self)
+            object.__setattr__(self, "_cache", cache)
+
+        worlds = _world_matrices(self, tick, cache)
+        bone_worlds = np.stack([worlds[row] for row in cache.bone_rows])
+        deltas = np.matmul(bone_worlds, cache.inverse_bind).astype(np.float32, copy=False)
+
+        total = np.zeros_like(cache.homogeneous, dtype=np.float32)
+        for slot in cache.slots:
+            if slot.rows.size == 0:
+                continue
+            transform = deltas[slot.bones]
+            source = cache.homogeneous[slot.rows]
+            transformed = np.matmul(transform, source[:, :, None])[..., 0]
+            total[slot.rows] += transformed * slot.weights[:, None]
+
+        if cache.mesh_world_row >= 0:
+            mesh_world = worlds[cache.mesh_world_row].astype(np.float32, copy=False)
+        else:
+            mesh_world = np.eye(4, dtype=np.float32)
+        final = total @ mesh_world.T
+        return np.ascontiguousarray(final[:, :3], dtype=np.float32)
 
 
 # ---------------------------------------------------------------------------
@@ -404,30 +445,31 @@ class DanceClip:
 # ---------------------------------------------------------------------------
 
 
+def _euler_into(values: Sequence[float], matrix: np.ndarray) -> np.ndarray:
+    """Write FBX order-0 Euler (``Rz @ Ry @ Rx``) into ``matrix`` in place."""
+
+    x, y, z = (math.radians(float(value)) for value in values[:3])
+    cx, sx = math.cos(x), math.sin(x)
+    cy, sy = math.cos(y), math.sin(y)
+    cz, sz = math.cos(z), math.sin(z)
+    matrix.fill(0.0)
+    matrix[3, 3] = 1.0
+    matrix[0, 0] = cz * cy
+    matrix[0, 1] = cz * sy * sx - sz * cx
+    matrix[0, 2] = cz * sy * cx + sz * sx
+    matrix[1, 0] = sz * cy
+    matrix[1, 1] = sz * sy * sx + cz * cx
+    matrix[1, 2] = sz * sy * cx - cz * sx
+    matrix[2, 0] = -sy
+    matrix[2, 1] = cy * sx
+    matrix[2, 2] = cy * cx
+    return matrix
+
+
 def _euler(values: Sequence[float]) -> np.ndarray:
     """FBX order-0 Euler rotation: extrinsic XYZ, i.e. ``Rz @ Ry @ Rx``."""
 
-    matrix = np.eye(4, dtype=np.float64)
-    for axis, degrees in zip("ZYX", reversed(values)):
-        theta = math.radians(float(degrees))
-        cosine, sine = math.cos(theta), math.sin(theta)
-        if axis == "X":
-            rotation = np.array(
-                [[1, 0, 0, 0], [0, cosine, -sine, 0], [0, sine, cosine, 0], [0, 0, 0, 1]],
-                dtype=np.float64,
-            )
-        elif axis == "Y":
-            rotation = np.array(
-                [[cosine, 0, sine, 0], [0, 1, 0, 0], [-sine, 0, cosine, 0], [0, 0, 0, 1]],
-                dtype=np.float64,
-            )
-        else:
-            rotation = np.array(
-                [[cosine, -sine, 0, 0], [sine, cosine, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
-                dtype=np.float64,
-            )
-        matrix = matrix @ rotation
-    return matrix
+    return _euler_into(values, np.empty((4, 4), dtype=np.float64))
 
 
 def _euler_from_matrix(matrix: np.ndarray) -> _Float3:
@@ -462,9 +504,10 @@ def _channel_value(
     axes = channels.get(model.name, {}).get(prop)
     if not axes:
         return default
-    return tuple(
-        axes[axis].at(tick) if axis in axes else default[index]
-        for index, axis in enumerate("XYZ")
+    return (
+        axes["X"].at(tick) if "X" in axes else default[0],
+        axes["Y"].at(tick) if "Y" in axes else default[1],
+        axes["Z"].at(tick) if "Z" in axes else default[2],
     )
 
 
@@ -499,6 +542,108 @@ def _global_matrices(clip: DanceClip, tick: float) -> dict[str, np.ndarray]:
     for name in clip.models:
         walk(name)
     return result
+
+
+def _build_clip_cache(clip: DanceClip) -> _ClipCache:
+    """Precompute everything in a clip that does not depend on the animation."""
+
+    model_order = tuple(clip.models)
+    index = {name: row for row, name in enumerate(model_order)}
+    parents = tuple(
+        index[model.parent] if model.parent in index else -1
+        for model in (clip.models[name] for name in model_order)
+    )
+
+    statics: list[_ModelStatic] = []
+    for name in model_order:
+        model = clip.models[name]
+        pre = _euler(model.props.get("PreRotation", _ZERO3))
+        post_inverse = np.linalg.inv(_euler(model.props.get("PostRotation", _ZERO3)))
+        scale_values = model.props.get("Lcl Scaling", _ONE3)
+        scale = np.diag([scale_values[0], scale_values[1], scale_values[2], 1.0])
+        statics.append(
+            _ModelStatic(
+                pre=pre,
+                post_inverse=post_inverse,
+                scale=scale,
+                right=post_inverse @ scale,
+                animated_scale=bool(clip.channels.get(name, {}).get("Lcl Scaling")),
+            )
+        )
+
+    mesh = clip.mesh
+    homogeneous = np.concatenate(
+        [mesh.vertices, np.ones((len(mesh.vertices), 1), dtype=np.float32)], axis=1
+    ).astype(np.float32, copy=False)
+    slots: list[_SkinSlot] = []
+    for slot in range(mesh.bone_indices.shape[1]):
+        rows = np.flatnonzero(mesh.weights[:, slot] > 0)
+        slots.append(
+            _SkinSlot(
+                rows=rows,
+                bones=mesh.bone_indices[rows, slot].astype(np.int32, copy=False),
+                weights=mesh.weights[rows, slot].astype(np.float32, copy=False),
+            )
+        )
+
+    return _ClipCache(
+        model_order=model_order,
+        parents=parents,
+        statics=tuple(statics),
+        bone_rows=tuple(index[name] for name in clip.bone_names),
+        inverse_bind=np.stack(clip.inverse_bind).astype(np.float32, copy=False),
+        mesh_world_row=index.get(mesh.mesh_model, -1),
+        homogeneous=homogeneous,
+        slots=tuple(slots),
+    )
+
+
+def _world_matrices(
+    clip: DanceClip, tick: float, cache: _ClipCache
+) -> list[np.ndarray]:
+    """World matrices using cached static transforms and direct Euler math."""
+
+    worlds: list[np.ndarray | None] = [None] * len(cache.model_order)
+    spin = np.empty((4, 4), dtype=np.float64)
+
+    def ensure(row: int) -> np.ndarray:
+        world = worlds[row]
+        if world is not None:
+            return world
+        name = cache.model_order[row]
+        model = clip.models[name]
+        static = cache.statics[row]
+        channels = clip.channels
+
+        translation = _channel_value(
+            model, channels, "Lcl Translation", model.props.get("Lcl Translation", _ZERO3), tick
+        )
+        rotation = _channel_value(
+            model, channels, "Lcl Rotation", model.props.get("Lcl Rotation", _ZERO3), tick
+        )
+        _euler_into(rotation, spin)
+
+        # translate @ pre is just pre with the translation added to its last
+        # column, which avoids building and multiplying another 4x4 matrix.
+        left = static.pre.copy()
+        left[:3, 3] += translation
+        if static.animated_scale:
+            scale = _channel_value(
+                model, channels, "Lcl Scaling", model.props.get("Lcl Scaling", _ONE3), tick
+            )
+            right = static.post_inverse @ np.diag([scale[0], scale[1], scale[2], 1.0])
+        else:
+            right = static.right
+
+        local = left @ spin @ right
+        parent = cache.parents[row]
+        world = ensure(parent) @ local if parent >= 0 else local
+        worlds[row] = world
+        return world
+
+    for row in range(len(cache.model_order)):
+        ensure(row)
+    return [matrix for matrix in worlds if matrix is not None]
 
 
 # ---------------------------------------------------------------------------
@@ -947,6 +1092,8 @@ def _load_clip(
         bounds=(0.0, 0.0, 1.0, 1.0),
         beats_per_loop=beats_per_loop,
     )
+
+    object.__setattr__(clip, "_cache", _build_clip_cache(clip))
 
     # A stable framing envelope avoids camera jitter during the dance.
     min_x = min_y = float("inf")

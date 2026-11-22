@@ -56,7 +56,7 @@ class SessionController(QObject):
         self._thread: threading.Thread | None = None
         self._messages: list[str] = []
         self._timer = QTimer(self)
-        self._timer.setInterval(60)
+        self._timer.setInterval(100)
         self._timer.timeout.connect(self._emit_snapshot)
 
     # -- state -------------------------------------------------------------
