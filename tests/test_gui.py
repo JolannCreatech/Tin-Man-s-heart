@@ -24,7 +24,7 @@ from diastole.music.styles import DEFAULT_STYLE_LABEL, STYLE_BY_KEY  # noqa: E40
 from diastole.runtime.pipeline import Pipeline  # noqa: E402
 from diastole.sensors.base import SensorStatus, StaticSensor  # noqa: E402
 from diastole.sensors.simulated import SimulatedHeartRateSensor  # noqa: E402
-from diastole.ui import DanceWidget, MainWindow  # noqa: E402
+from diastole.ui import DanceWidget, MainWindow, dance_fbx  # noqa: E402
 from diastole.ui.controller import SessionController  # noqa: E402
 
 
@@ -480,7 +480,10 @@ def test_dance_widget_accepts_snapshots_without_audio(qt_app: QApplication) -> N
     assert int(curve.times[1]) - int(curve.times[0]) == pytest.approx(
         46_186_158_000 / 30.0
     )
-    assert dance.animation_names() == (dance.clip.name,)
+    names = dance.animation_names()
+    assert len(names) == 2 and len(set(names)) == 2
+    assert "Samba Dancing" in names
+    assert dance.clip.name == names[0]
     assert np.allclose(
         dance.clip.pose(dance.clip.start_tick),
         dance.clip.pose(dance.clip.end_tick),
@@ -528,38 +531,76 @@ def test_dance_widget_advances_at_imported_fps(qt_app: QApplication) -> None:
     dance.pause()
 
 
+def test_dance_widget_alternates_between_clips(qt_app: QApplication) -> None:
+    """A completed loop switches to the other dance and cycles back."""
+
+    dance = DanceWidget()
+    dance.pause()
+    names = dance.animation_names()
+    assert len(names) == 2
+    assert dance.clip is not None
+
+    seen = [dance.clip.name]
+    for _ in range(4):
+        assert dance.clip is not None
+        dance._advance_by_ticks(dance.clip.duration_ticks)
+        seen.append(dance.clip.name)
+    assert seen == [names[0], names[1], names[0], names[1], names[0]]
+    assert dance._tick == pytest.approx(dance.clip.start_tick)
+
+    dance.set_animation(names[1])
+    assert dance.clip.name == names[1]
+    with pytest.raises(ValueError):
+        dance.set_animation("unknown")
+
+
+def test_dance_widget_with_one_clip_still_loops(qt_app: QApplication) -> None:
+    """An explicitly supplied single clip must not freeze at its loop point."""
+
+    snake = dance_fbx.load_default_clip()
+    dance = DanceWidget(clip=snake)
+    dance.pause()
+    assert dance.animation_names() == (snake.name,)
+
+    dance._advance_by_ticks(snake.duration_ticks + 10)
+    assert dance.clip is snake
+    assert dance._tick == pytest.approx(snake.start_tick + 10)
+
+
 def test_dance_widget_paints_black_silhouette_on_coloured_background(
     qt_app: QApplication,
 ) -> None:
-    """The character is solid black over a light magenta/cyan/yellow wash."""
+    """Every clip is a black silhouette over a light magenta/cyan/yellow wash."""
 
     dance = DanceWidget()
     dance.resize(640, 420)
     dance.show()
-    _pump(qt_app, 0.08)
-    image = dance.grab().toImage()
+    for name in dance.animation_names():
+        dance.set_animation(name)
+        _pump(qt_app, 0.08)
+        image = dance.grab().toImage()
 
-    black = bottom_black = 0
-    magenta = cyan = yellow = 0
-    colours: set[tuple[int, int, int]] = set()
-    for y in range(0, image.height(), 4):
-        for x in range(0, image.width(), 4):
-            red, green, blue = image.pixelColor(x, y).getRgb()[:3]
-            colours.add((red, green, blue))
-            if red < 20 and green < 20 and blue < 20:
-                black += 1
-                if y >= image.height() - 12:
-                    bottom_black += 1
-            elif red + green + blue > 90:
-                magenta += red > green + 12 and blue > green + 8
-                cyan += green > red + 8 and blue > red + 8
-                yellow += red > blue + 12 and green > blue + 12
-    assert black > 40, "the FBX character should be drawn as a solid silhouette"
-    assert bottom_black > 0, "the feet should rest on the panel's bottom edge"
-    assert len(colours) > 8, "the animated palette background should be visible"
-    assert magenta > 0 and cyan > 0 and yellow > 0, "all three hues must stay visible"
-    corner = image.pixelColor(2, 2)
-    assert sum(corner.getRgb()[:3]) / 3 > 150, "the panel must stay bright"
+        black = bottom_black = 0
+        magenta = cyan = yellow = 0
+        colours: set[tuple[int, int, int]] = set()
+        for y in range(0, image.height(), 4):
+            for x in range(0, image.width(), 4):
+                red, green, blue = image.pixelColor(x, y).getRgb()[:3]
+                colours.add((red, green, blue))
+                if red < 20 and green < 20 and blue < 20:
+                    black += 1
+                    if y >= image.height() - 12:
+                        bottom_black += 1
+                elif red + green + blue > 90:
+                    magenta += red > green + 12 and blue > green + 8
+                    cyan += green > red + 8 and blue > red + 8
+                    yellow += red > blue + 12 and green > blue + 12
+        assert black > 40, f"{name}: the FBX character should be a solid silhouette"
+        assert bottom_black > 0, f"{name}: feet should rest on the bottom edge"
+        assert len(colours) > 8, f"{name}: the animated palette should be visible"
+        assert magenta > 0 and cyan > 0 and yellow > 0, f"{name}: all three hues"
+        corner = image.pixelColor(2, 2)
+        assert sum(corner.getRgb()[:3]) / 3 > 150, f"{name}: panel must stay bright"
     dance.pause()
     dance.close()
 

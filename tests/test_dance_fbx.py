@@ -114,3 +114,49 @@ def test_animated_vertices_match_blender_reference(clip: fbx.DanceClip) -> None:
         tick = clip.start_tick + (frame - 1) * frame_ticks
         actual = clip.pose(tick)[list(_REFERENCE_INDICES)]
         assert np.allclose(actual, expected, atol=1e-2), frame
+
+
+@pytest.mark.parametrize(
+    "angles",
+    [(12.3, -45.6, 78.9), (0.0, 0.0, 0.0), (179.9, -0.1, 45.0)],
+)
+def test_order_zero_euler_round_trip(angles: tuple[float, float, float]) -> None:
+    """Retargeting needs an exact inverse for FBX's Rz @ Ry @ Rx convention."""
+
+    actual = fbx._euler_from_matrix(fbx._euler(angles))
+    assert np.allclose(actual, angles, atol=1e-6)
+
+
+def test_default_clips_include_skinned_and_animation_only_files() -> None:
+    """Both bundled FBXs are discovered with the skinned one used as the donor."""
+
+    paths = fbx.find_clip_paths()
+    assert len(paths) == 2
+    assert "Snake" in paths[0].name
+    assert "Samba" in paths[1].name
+
+    clips = fbx.load_default_clips()
+    assert [clip.name for clip in clips] == [path.stem for path in paths]
+    assert clips[0].mesh is clips[1].mesh, "the Samba clip must reuse the first skin"
+    assert fbx.load_default_clip() is clips[0]
+
+
+def test_samba_animation_is_retargeted_onto_the_donor_rig() -> None:
+    """Samba drives the first dance's mesh without carrying its own skeleton."""
+
+    snake, samba = fbx.load_default_clips()
+    assert samba.models is snake.models
+    assert samba.bone_names == snake.bone_names
+    for name, inverse in zip(samba.bone_names, samba.inverse_bind):
+        donor_inverse = snake.inverse_bind[snake.bone_names.index(name)]
+        assert np.allclose(inverse, donor_inverse)
+
+    assert all(not name.startswith("mixamorig7:") for name in samba.channels)
+    assert len(samba.channels) >= 50
+    assert samba.duration_seconds == pytest.approx(19.8, abs=0.01)
+    assert np.allclose(
+        samba.pose(samba.start_tick), samba.pose(samba.end_tick), atol=1e-2
+    ), "the retargeted clip must still loop cleanly"
+    assert not np.allclose(
+        samba.pose(samba.start_tick), snake.pose(snake.start_tick), atol=1.0
+    ), "Samba must animate the shared mesh differently"

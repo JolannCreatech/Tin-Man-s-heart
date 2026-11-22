@@ -6,16 +6,18 @@ The widget keeps the existing single-window PyQt5 layout: it is an ordinary
 animation tick; this module only projects them, fills them with solid black over
 a light animated magenta/cyan/yellow wash.
 
-There is deliberately no music sync or BPM control here yet.  ``push()``,
-``set_phase()``, ``set_speed()`` and ``set_animation()`` are the small API the
-next iterations can use without changing the widget or the main window again.
+The loaded clips alternate automatically at each loop boundary.  There is
+deliberately no music sync or BPM control here yet: ``push()``, ``set_phase()``,
+``set_speed()`` and ``set_animation()`` are the small API future iterations can
+use without changing the widget or the main window again.
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 
-from PyQt5.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer
+from PyQt5.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import (
     QBrush,
     QColor,
@@ -28,7 +30,7 @@ from PyQt5.QtGui import (
 )
 from PyQt5.QtWidgets import QWidget
 
-from .dance_fbx import DanceClip, load_default_clip
+from .dance_fbx import DanceClip, load_default_clips
 
 # Dance panel palette: edit these values to retheme the background.
 _PALETTE = {
@@ -59,19 +61,30 @@ def _faded(color: QColor, alpha: int) -> QColor:
 class DanceWidget(QWidget):
     """A self-contained, looping black-silhouette dance panel."""
 
-    def __init__(self, parent: QWidget | None = None, clip: DanceClip | None = None) -> None:
+    clipChanged = pyqtSignal(str)
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        clip: DanceClip | None = None,
+        clips: Sequence[DanceClip] | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("dance_visualizer")
         self.setAttribute(Qt.WA_OpaquePaintEvent, True)
         self.setAutoFillBackground(False)
 
-        self._clip: DanceClip | None = clip
         self._load_error: str | None = None
-        if self._clip is None:
-            try:
-                self._clip = load_default_clip()
-            except (FileNotFoundError, ValueError, OSError) as exc:
-                self._load_error = str(exc)
+        if clips is None:
+            clips = (clip,) if clip is not None else ()
+            if not clips:
+                try:
+                    clips = load_default_clips()
+                except (FileNotFoundError, ValueError, OSError) as exc:
+                    self._load_error = str(exc)
+        self._clips = tuple(clips)
+        self._clip_index = 0
+        self._clip: DanceClip | None = self._clips[0] if self._clips else None
 
         self._snapshot: dict = {}
         self._speed = 1.0
@@ -151,25 +164,52 @@ class DanceWidget(QWidget):
         self.update()
 
     def animation_names(self) -> tuple[str, ...]:
-        return self._clip.animation_names if self._clip else ()
+        """Names of every loaded clip, in automatic alternation order."""
+
+        return tuple(clip.name for clip in self._clips)
 
     def set_animation(self, name: str) -> None:
-        """Select an animation by name; Phase 1 ships exactly one clip."""
+        """Manually select one of the loaded dance clips by name."""
 
-        if self._clip is None:
-            raise RuntimeError("no dance clip is loaded")
-        if name not in self._clip.animation_names:
-            raise ValueError(f"unknown dance animation {name!r}")
-        self._tick = float(self._clip.start_tick)
+        for index, clip in enumerate(self._clips):
+            if clip.name != name:
+                continue
+            self._clip_index = index
+            self._clip = clip
+            self._tick = float(clip.start_tick)
+            self.clipChanged.emit(clip.name)
+            self.update()
+            return
+        raise ValueError(f"unknown dance animation {name!r}")
 
     # -- Qt events ---------------------------------------------------------
+    def _select_next_clip(self) -> None:
+        if len(self._clips) < 2:
+            return
+        self._clip_index = (self._clip_index + 1) % len(self._clips)
+        self._clip = self._clips[self._clip_index]
+        self._tick = float(self._clip.start_tick)
+        self.clipChanged.emit(self._clip.name)
+
+    def _advance_by_ticks(self, ticks: float) -> None:
+        """Advance time, switching clip when the current loop wraps."""
+
+        clip = self._clip
+        if clip is None or ticks <= 0 or clip.duration_ticks <= 0:
+            return
+        unwrapped = self._tick + ticks
+        if unwrapped >= clip.end_tick and len(self._clips) > 1:
+            self._select_next_clip()
+        else:
+            self._tick = clip.loop_tick(unwrapped)
+
     def _advance(self) -> None:
         if self._clip is None or not self._playing:
             return
         seconds = self._elapsed.nsecsElapsed() / 1_000_000_000
         self._elapsed.restart()
         advance = seconds * self._clip.ticks_per_second * self._speed
-        self._tick = self._clip.loop_tick(self._tick + advance)
+        self._advance_by_ticks(advance)
         self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt naming

@@ -266,6 +266,9 @@ class MainWindow(QMainWindow):
         row.setSpacing(5)
         self.viz_label = QLabel(f"CLIP // {self.dance.clip_name.upper()}")
         self.viz_label.setStyleSheet(f"color: {MUTED}; font-size: 10px;")
+        self.dance.clipChanged.connect(
+            lambda name: self.viz_label.setText(f"CLIP // {name.upper()}")
+        )
         row.addStretch(1)
         row.addWidget(self.viz_label)
         return row

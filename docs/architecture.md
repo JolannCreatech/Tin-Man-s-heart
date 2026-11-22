@@ -86,26 +86,34 @@ describe how the session played rather than only how it ended.
 The centre panel is now an ordinary `QWidget` (`ui/dance.py`) embedded in the
 same fullscreen `MainWindow`; there is no Blender window, renderer process or
 second GUI. `ui/dance_fbx.py` contains a small read-only binary FBX parser that
-loads `3D_assets/Snake Hip Hop Dance.fbx` in place. It extracts the skinned
-surface mesh, bone bind matrices/weights, hierarchy and animation curves. Each
-frame the clip computes world-space vertices with NumPy and `QPainter` fills
-the projected polygons with solid black over a light animated magenta/cyan/yellow
-wash. The clip's lowest point is pinned to the widget's bottom edge so the panel
-acts as the ground plane.
+loads both bundled files in place. `Snake Hip Hop Dance.fbx` is the skinned
+donor: it supplies the surface mesh, bone bind matrices/weights, hierarchy and
+hip-hop animation. `Samba Dancing.fbx` has no geometry, so its 52 `mixamorig7:*`
+animation bones are matched by suffix to the donor's `mixamorig:*` rig. Each
+Samba rotation is converted to a delta from the source bind pose and applied to
+the donor rest pose before being converted back to FBX order-0 Euler angles;
+root translation is offset by the difference between the two rest positions.
+The animation-only clip then reuses the donor mesh and bind matrices exactly.
+Each frame the active clip computes world-space vertices with NumPy and
+`QPainter` fills the projected polygons with solid black over a light animated
+magenta/cyan/yellow wash. The clip's lowest point is pinned to the widget's
+bottom edge so the panel acts as the ground plane.
 No materials, textures, lights or shadows are used, and no asset is converted
 or duplicated. Playback time is read from the FBX version/timecode definition:
-this 7700 file uses the FBX 7 ktime base (46_186_158_000 ktimes/s), and its
-`TimeMode` 6 means the baked keys land on 30 fps frames. The clip therefore
-loops in 15.27 s rather than the 4.58 s produced by the earlier 100 fps misread.
+these 7700 files use the FBX 7 ktime base (46_186_158_000 ktimes/s), and their
+`TimeMode` 6 means the baked keys land on 30 fps frames. The clips therefore
+loop in 15.27 s and 19.8 s rather than at the earlier misread 100 fps.
 Skinning uses FBX order-0 Euler rotations (`Rz @ Ry @ Rx`) and the clusters'
 `TransformLink` matrices as bone bind poses; their `Transform` values are the
-per-bone skinning offsets, not a mesh transform. Sampled vertices match
+per-bone skinning offsets, not a mesh transform. Sampled hip-hop vertices match
 Blender's FBX importer to within a few micrometres.
 
-`DanceWidget` exposes `push()`, `set_phase()`, `set_speed()`, `set_animation()`
-and `animation_names()` as the extension points for future beat sync, BPM-driven
-speed and multiple clips. Phase 1 only plays the single bundled animation on a
-clean loop; audio snapshots are accepted but ignored by the motion.
+`DanceWidget` holds both clips and switches to the next one whenever the current
+loop wraps, so the panel alternates automatically. `animation_names()` lists the
+clips and `set_animation()` selects one manually; the scope label follows the
+active clip through the `clipChanged` signal. `push()`, `set_phase()` and
+`set_speed()` remain the extension points for future beat sync and BPM-driven
+speed. Audio snapshots are accepted but ignored by the motion.
 
 ## MRT2 integration
 

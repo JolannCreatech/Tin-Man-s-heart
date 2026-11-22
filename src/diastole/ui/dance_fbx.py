@@ -1,6 +1,6 @@
-"""Minimal binary FBX reader for the bundled dance clip.
+"""Minimal binary FBX reader for the bundled dance clips.
 
-The supplied asset is a binary Kaydara FBX (version 7700).  Instead of adding
+The supplied assets are binary Kaydara FBX files (version 7700).  Instead of adding
 an FBX SDK, a converter or a second application, this module reads just enough
 of that format to obtain:
 
@@ -204,6 +204,12 @@ def _value(node: Any, name: str) -> Any | None:
 
 def _clean(name: str) -> str:
     return name.split("\x00")[0]
+
+
+def _bone_short_name(name: str) -> str:
+    """Drop the Mixamo namespace so ``mixamorig7:Hips`` matches ``mixamorig:Hips``."""
+
+    return name.split(":", 1)[1] if ":" in name else name
 
 
 # ---------------------------------------------------------------------------
@@ -423,6 +429,22 @@ def _euler(values: Sequence[float]) -> np.ndarray:
     return matrix
 
 
+def _euler_from_matrix(matrix: np.ndarray) -> _Float3:
+    """Inverse of :func:`_euler` for FBX order-0 XYZ Euler angles."""
+
+    rotation = np.asarray(matrix, dtype=np.float64)[:3, :3]
+    sin_y = float(np.clip(-rotation[2, 0], -1.0, 1.0))
+    y = math.asin(sin_y)
+    cosine = math.cos(y)
+    if abs(cosine) > 1e-6:
+        x = math.atan2(rotation[2, 1], rotation[2, 2])
+        z = math.atan2(rotation[1, 0], rotation[0, 0])
+    else:  # Gimbal lock: keep z at zero and fold the twist into x.
+        x = math.atan2(-rotation[1, 2], rotation[1, 1])
+        z = 0.0
+    return (math.degrees(x), math.degrees(y), math.degrees(z))
+
+
 def _matrix_from_fbx(values: Sequence[float]) -> np.ndarray:
     """FBX stores 4x4 matrices row-major with translation in the last row."""
 
@@ -479,28 +501,160 @@ def _global_matrices(clip: DanceClip, tick: float) -> dict[str, np.ndarray]:
 
 
 # ---------------------------------------------------------------------------
+# Animation retargeting
+# ---------------------------------------------------------------------------
+
+
+def _donor_bone_name(
+    name: str, donor_names: set[str] | frozenset[str]
+) -> str | None:
+    """Resolve an animation-only bone name against the skinned donor rig."""
+
+    if name in donor_names:
+        return name
+    matches = [
+        candidate
+        for candidate in donor_names
+        if _bone_short_name(candidate) == _bone_short_name(name)
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _retarget_channels(
+    source_models: dict[str, _Model],
+    source_channels: dict[str, dict[str, dict[str, _Curve]]],
+    donor_models: dict[str, _Model],
+) -> dict[str, dict[str, dict[str, _Curve]]]:
+    """Re-express source rotations as deltas from the donor's bind pose.
+
+    The animation-only Samba file has the same Mixamo hierarchy but a different
+    bind pose (notably different ``PreRotation`` values).  Copying its Euler
+    values directly would twist the donor mesh, so each rotation is converted
+    into ``rest^-1 @ animated`` and applied to the donor's rest rotation.  Root
+    translation is kept as a delta from the source rest position too.
+    """
+
+    result: dict[str, dict[str, dict[str, _Curve]]] = {}
+    donor_names = set(donor_models)
+    for source_name, properties in source_channels.items():
+        donor_name = _donor_bone_name(source_name, donor_names)
+        if donor_name is None:
+            continue
+        source_model = source_models[source_name]
+        donor_model = donor_models[donor_name]
+
+        for prop, axes in properties.items():
+            ticks = sorted(
+                {int(tick) for curve in axes.values() for tick in curve.times}
+            )
+            retargeted: dict[str, _Curve] = {}
+            if prop == "Lcl Rotation":
+                rest_source = _euler(source_model.props.get("Lcl Rotation", _ZERO3))
+                rest_donor = _euler(donor_model.props.get("Lcl Rotation", _ZERO3))
+                values = np.empty((len(ticks), 3), dtype=np.float64)
+                for row, tick in enumerate(ticks):
+                    animated = _euler(
+                        _channel_value(
+                            source_model,
+                            source_channels,
+                            prop,
+                            source_model.props.get(prop, _ZERO3),
+                            tick,
+                        )
+                    )
+                    values[row] = _euler_from_matrix(
+                        rest_donor @ (rest_source.T @ animated)
+                    )
+                for index, axis in enumerate("XYZ"):
+                    retargeted[axis] = _Curve(
+                        times=np.asarray(ticks, dtype=np.int64),
+                        values=values[:, index].copy(),
+                    )
+            elif prop == "Lcl Translation":
+                offset = np.asarray(
+                    donor_model.props.get(prop, _ZERO3), dtype=np.float64
+                ) - np.asarray(source_model.props.get(prop, _ZERO3), dtype=np.float64)
+                for index, (axis, curve) in enumerate(axes.items()):
+                    retargeted[axis] = _Curve(
+                        times=curve.times.copy(), values=curve.values + offset[index]
+                    )
+            else:
+                for axis, curve in axes.items():
+                    retargeted[axis] = _Curve(
+                        times=curve.times.copy(), values=curve.values.copy()
+                    )
+            result.setdefault(donor_name, {})[prop] = retargeted
+    return result
+
+
+# ---------------------------------------------------------------------------
 # Asset discovery and loading
 # ---------------------------------------------------------------------------
 
 
-def find_clip_path() -> Path | None:
-    """Find the supplied FBX without modifying or copying it."""
+@lru_cache(maxsize=8)
+def _has_mesh(path: Path) -> bool:
+    """Whether an FBX object table contains a skinned geometry."""
+
+    objects = _find(_parse_nodes(path), "Objects")
+    return bool(
+        objects
+        and any(
+            obj[0] == "Geometry" and _value(obj, "Vertices")
+            for obj in objects[0][2]
+        )
+    )
+
+
+def find_clip_paths() -> tuple[Path, ...]:
+    """Find every bundled FBX, with mesh-bearing files first."""
 
     for dirname in _ASSET_DIRNAMES:
         directory = RESOURCE_ROOT / dirname
         if not directory.is_dir():
             continue
         candidates = sorted(
-            path for path in directory.iterdir() if path.suffix.lower() == ".fbx"
+            (
+                path
+                for path in directory.iterdir()
+                if path.suffix.lower() == ".fbx"
+            ),
+            key=lambda path: path.name.lower(),
         )
-        if candidates:
-            return candidates[0]
-    return None
+        if not candidates:
+            continue
+        return tuple(
+            sorted(
+                candidates,
+                key=lambda path: (not _has_mesh(path), path.name.lower()),
+            )
+        )
+    return ()
 
 
-@lru_cache(maxsize=4)
-def load_clip(path: Path) -> DanceClip:
-    """Load one FBX file into an immutable, reusable dance clip."""
+def find_clip_path() -> Path | None:
+    """Find the first FBX (mesh-bearing first) without modifying it."""
+
+    paths = find_clip_paths()
+    return paths[0] if paths else None
+
+
+_CLIP_CACHE: dict[tuple[Path, str | None], DanceClip] = {}
+
+
+def load_clip(path: Path, mesh_donor: DanceClip | None = None) -> DanceClip:
+    """Load one FBX, optionally borrowing the skin from another clip."""
+
+    key = (Path(path), mesh_donor.name if mesh_donor else None)
+    clip = _CLIP_CACHE.get(key)
+    if clip is None:
+        clip = _load_clip(path, mesh_donor)
+        _CLIP_CACHE[key] = clip
+    return clip
+
+
+def _load_clip(path: Path, mesh_donor: DanceClip | None = None) -> DanceClip:
+    """Parse one FBX into an immutable, reusable dance clip."""
 
     path = Path(path)
     roots = _parse_nodes(path)
@@ -557,10 +711,8 @@ def load_clip(path: Path) -> DanceClip:
             )
 
     layer_id = None
-    stack_name = None
     for obj in objects:
         if obj[0] == "AnimationStack" and "mixamo" in _clean(obj[1][1]).lower():
-            stack_name = _clean(obj[1][1])
             for connection in connections:
                 kind, source, destination, *_ = connection[1]
                 if kind == "OO" and source != obj[1][0] and destination == obj[1][0]:
@@ -576,7 +728,6 @@ def load_clip(path: Path) -> DanceClip:
                 kind == "OO" and by_id.get(source, (None,))[0] == "AnimationCurveNode"
                 for kind, source, _, *_ in incoming.get(obj[1][0], [])
             ):
-                stack_name = _clean(obj[1][1])
                 layer_id = obj[1][0]
                 break
     if layer_id is None or not curves:
@@ -628,9 +779,14 @@ def load_clip(path: Path) -> DanceClip:
     ticks_per_second = _ticks_per_second(roots, curves.values())
 
     # -- geometry and skin -------------------------------------------------
+    # Keep the source models for retargeting before an animation-only clip
+    # adopts the donor's skinned rig.
+    source_models = models
     geometries = [obj for obj in objects if obj[0] == "Geometry" and _value(obj, "Vertices")]
-    if not geometries:
-        raise ValueError(f"{path.name} does not contain a mesh")
+    if not geometries and mesh_donor is None:
+        raise ValueError(
+            f"{path.name} does not contain a mesh and no skin donor was supplied"
+        )
 
     def build_mesh(geometry: Any) -> tuple[_Mesh, dict[str, np.ndarray]]:
         vertices = np.asarray(_value(geometry, "Vertices"), dtype=np.float32).reshape(-1, 3)
@@ -720,20 +876,28 @@ def load_clip(path: Path) -> DanceClip:
         )
         return mesh, links
 
-    # The surface is the visible character; the second Mixamo mesh is the
-    # internal joint helper.  Pick the largest skinned geometry generically.
-    geometry = max(geometries, key=lambda item: len(_value(item, "Vertices")) // 3)
-    mesh, links = build_mesh(geometry)
+    if geometries:
+        # The surface is the visible character; the second Mixamo mesh is the
+        # internal joint helper.  Pick the largest skinned geometry generically.
+        geometry = max(geometries, key=lambda item: len(_value(item, "Vertices")) // 3)
+        mesh, links = build_mesh(geometry)
 
-    bone_names = list(links)
-    inverse_bind: list[np.ndarray] = []
-    for name in bone_names:
-        inverse_bind.append(np.linalg.inv(links[name]))
-    inverse_bind.append(np.eye(4, dtype=np.float64))
-    bone_names.append(_IDENTITY_BONE)
+        bone_names = list(links)
+        inverse_bind: list[np.ndarray] = []
+        for name in bone_names:
+            inverse_bind.append(np.linalg.inv(links[name]))
+        inverse_bind.append(np.eye(4, dtype=np.float64))
+        bone_names.append(_IDENTITY_BONE)
+    else:
+        assert mesh_donor is not None
+        mesh = mesh_donor.mesh
+        bone_names = list(mesh_donor.bone_names)
+        inverse_bind = list(mesh_donor.inverse_bind)
+        channels = _retarget_channels(source_models, channels, mesh_donor.models)
+        models = mesh_donor.models
 
     clip = DanceClip(
-        name=stack_name or path.stem,
+        name=path.stem,
         mesh=mesh,
         models=models,
         channels=channels,
@@ -760,11 +924,25 @@ def load_clip(path: Path) -> DanceClip:
 
 
 @lru_cache(maxsize=1)
-def load_default_clip() -> DanceClip:
-    """Load the one bundled dance clip; raises when the asset is absent."""
+def load_default_clips() -> tuple[DanceClip, ...]:
+    """Load all bundled dances.
 
-    path = find_clip_path()
-    if path is None:
+    The first clip's skin is lent to animation-only files.
+    """
+
+    paths = find_clip_paths()
+    if not paths:
         searched = ", ".join(str(RESOURCE_ROOT / name) for name in _ASSET_DIRNAMES)
         raise FileNotFoundError(f"no .fbx dance asset found in {searched}")
-    return load_clip(path)
+    clips: list[DanceClip] = []
+    for path in paths:
+        donor = clips[0] if clips else None
+        clips.append(load_clip(path, mesh_donor=donor))
+    return tuple(clips)
+
+
+@lru_cache(maxsize=1)
+def load_default_clip() -> DanceClip:
+    """Load the first bundled dance clip (the skinned one) for compatibility."""
+
+    return load_default_clips()[0]
