@@ -95,16 +95,21 @@ and the only mesh donor: it supplies the surface, bone bind matrices/weights and
 hierarchy. `Snake Hip Hop Dance.fbx` and `Samba Dancing.fbx` supply animation
 only, even though the Snake file also carries a (now unused) Mixamo mesh. Their
 `mixamorig7:*` animation bones are matched by suffix to the Tin Man's
-`mixamorig:*` rig (25 bones plus an identity fallback). Each source rotation is
-converted to a delta from its own bind pose and applied to the Tin Man's rest
-pose before being converted back to FBX order-0 Euler angles; root translation
-is offset by the difference between the two rest positions. Both clips then
-reuse the Tin Man mesh and bind matrices exactly.
+`mixamorig:*` rig (25 bones plus an identity fallback). Each source local
+rotation is treated as a rotation in the parent's frame and rewritten into the
+Tin Man's Euler channels, removing the source's own `PreRotation`/`PostRotation`
+and applying the donor's. The resulting world-space bone orientations match the
+source, so arms and legs follow the dance even though the Tin Man is bound with
+its arms down and its bones use different local axes. Euler keys are unwrapped
+so linear interpolation always takes the short path. Root translation is offset
+by the difference between the animation's first pose and the Tin Man's rest
+position. Both clips then reuse the Tin Man mesh and bind matrices exactly.
 Each frame the active clip computes world-space vertices with NumPy and
 `QPainter` fills the projected polygons with solid black over a light animated
-magenta/cyan/yellow wash. The clip's lowest point is pinned to the widget's
-bottom edge so the panel acts as the ground plane. All clips share one framing
-span, so the model keeps the same 3D scale when the dance switches.
+magenta/cyan/yellow wash. The current pose's lowest point is pinned to the
+widget's bottom edge each frame, so foot contacts stay grounded even when the
+two rigs have different leg proportions. All clips share one framing span, so
+the model keeps the same 3D scale when the dance switches.
 No materials, textures, lights or shadows are used, and no asset is converted
 or duplicated. Playback time is read from the FBX version/timecode definition:
 the 7700 dance files use the FBX 7 ktime base (46_186_158_000 ktimes/s), and

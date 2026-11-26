@@ -610,15 +610,17 @@ class DanceWidget(QWidget):
         assert self._clip is not None
         clip = self._clip
         points = clip.pose(self._tick)
-        min_x, min_y, max_x, _ = clip.bounds
+        min_x, _, max_x, _ = clip.bounds
         scale = self._scale_for(rect)
         center_x = (min_x + max_x) * 0.5
-        # The clip's lowest point is the floor: pin it to the bottom edge so
-        # the panel itself acts as the ground plane.
+        # The current pose's lowest point is the floor: pin it to the bottom
+        # edge so the panel acts as the ground plane and foot contacts stay
+        # grounded even when the two rigs have different leg proportions.
         ground_y = rect.bottom()
+        floor_y = float(points[:, 1].min())
 
         screen_x = rect.center().x() + (points[:, 0] - center_x) * scale
-        screen_y = ground_y - (points[:, 1] - min_y) * scale
+        screen_y = ground_y - (points[:, 1] - floor_y) * scale
 
         render = self._render_mesh(clip)
         areas = self._projected_areas(clip, render, screen_x, screen_y)

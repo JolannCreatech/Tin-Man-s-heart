@@ -673,18 +673,36 @@ def _donor_bone_name(
     return matches[0] if len(matches) == 1 else None
 
 
+def _unwrap_euler(values: np.ndarray) -> np.ndarray:
+    """Unwrap Euler keys so linear interpolation takes the short path."""
+
+    if len(values) < 2:
+        return values
+    steps = np.diff(values, axis=0)
+    steps = (steps + 180.0) % 360.0 - 180.0
+    unwrapped = np.empty_like(values)
+    unwrapped[0] = values[0]
+    unwrapped[1:] = values[0] + np.cumsum(steps, axis=0)
+    return unwrapped
+
+
 def _retarget_channels(
     source_models: dict[str, _Model],
     source_channels: dict[str, dict[str, dict[str, _Curve]]],
     donor_models: dict[str, _Model],
+    reference_tick: float,
 ) -> dict[str, dict[str, dict[str, _Curve]]]:
-    """Re-express source rotations as deltas from the donor's bind pose.
+    """Re-express source animation on the donor rig.
 
-    The animation-only Samba file has the same Mixamo hierarchy but a different
-    bind pose (notably different ``PreRotation`` values).  Copying its Euler
-    values directly would twist the donor mesh, so each rotation is converted
-    into ``rest^-1 @ animated`` and applied to the donor's rest rotation.  Root
-    translation is kept as a delta from the source rest position too.
+    Source and donor bone local axes differ: the Mixamo files carry most of
+    their rest orientation in ``PreRotation``, while the Tin Man uses plain
+    Euler rotations.  Copying Euler values directly would twist the mesh, so
+    each source local rotation is treated as a rotation in the parent's frame
+    and written into the donor's Euler channels.  Because every bone is
+    retargeted this way, the donor's world-space bone orientations match the
+    source's and the limbs follow the dance regardless of the two rigs' bind
+    poses.  Only the Hips translation is retargeted; child bones keep the
+    donor's own bone lengths.
     """
 
     result: dict[str, dict[str, dict[str, _Curve]]] = {}
@@ -695,6 +713,10 @@ def _retarget_channels(
             continue
         source_model = source_models[source_name]
         donor_model = donor_models[donor_name]
+        source_pre = _euler(source_model.props.get("PreRotation", _ZERO3))[:3, :3]
+        source_post = _euler(source_model.props.get("PostRotation", _ZERO3))[:3, :3]
+        donor_pre = _euler(donor_model.props.get("PreRotation", _ZERO3))[:3, :3]
+        donor_post = _euler(donor_model.props.get("PostRotation", _ZERO3))[:3, :3]
 
         for prop, axes in properties.items():
             ticks = sorted(
@@ -702,11 +724,9 @@ def _retarget_channels(
             )
             retargeted: dict[str, _Curve] = {}
             if prop == "Lcl Rotation":
-                rest_source = _euler(source_model.props.get("Lcl Rotation", _ZERO3))
-                rest_donor = _euler(donor_model.props.get("Lcl Rotation", _ZERO3))
                 values = np.empty((len(ticks), 3), dtype=np.float64)
                 for row, tick in enumerate(ticks):
-                    animated = _euler(
+                    spin = _euler(
                         _channel_value(
                             source_model,
                             source_channels,
@@ -714,19 +734,31 @@ def _retarget_channels(
                             source_model.props.get(prop, _ZERO3),
                             tick,
                         )
-                    )
-                    values[row] = _euler_from_matrix(
-                        rest_donor @ (rest_source.T @ animated)
-                    )
+                    )[:3, :3]
+                    source_local = source_pre @ spin @ source_post.T
+                    donor_local = donor_pre.T @ source_local @ donor_post
+                    values[row] = _euler_from_matrix(donor_local)
+                values = _unwrap_euler(values)
                 for index, axis in enumerate("XYZ"):
                     retargeted[axis] = _Curve(
                         times=np.asarray(ticks, dtype=np.int64),
                         values=values[:, index].copy(),
                     )
             elif prop == "Lcl Translation":
-                offset = np.asarray(
-                    donor_model.props.get(prop, _ZERO3), dtype=np.float64
-                ) - np.asarray(source_model.props.get(prop, _ZERO3), dtype=np.float64)
+                reference_translation = np.asarray(
+                    _channel_value(
+                        source_model,
+                        source_channels,
+                        prop,
+                        source_model.props.get(prop, _ZERO3),
+                        reference_tick,
+                    ),
+                    dtype=np.float64,
+                )
+                offset = (
+                    np.asarray(donor_model.props.get(prop, _ZERO3), dtype=np.float64)
+                    - reference_translation
+                )
                 for index, (axis, curve) in enumerate(axes.items()):
                     retargeted[axis] = _Curve(
                         times=curve.times.copy(), values=curve.values + offset[index]
@@ -1081,7 +1113,9 @@ def _load_clip(
         mesh = mesh_donor.mesh
         bone_names = list(mesh_donor.bone_names)
         inverse_bind = list(mesh_donor.inverse_bind)
-        channels = _retarget_channels(source_models, channels, mesh_donor.models)
+        channels = _retarget_channels(
+            source_models, channels, mesh_donor.models, start_tick
+        )
         models = mesh_donor.models
     else:
         if not geometries:

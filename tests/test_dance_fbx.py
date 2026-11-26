@@ -189,6 +189,50 @@ def test_tin_man_asset_has_its_expected_rig() -> None:
     assert tin_man.duration_seconds > 0.0
 
 
+def _bone_direction(
+    clip: fbx.DanceClip, tick: float, parent: str, child: str
+) -> np.ndarray:
+    """Unit vector from one bone's world position to its child's."""
+
+    worlds = fbx._global_matrices(clip, tick)
+    direction = worlds[child][:3, 3] - worlds[parent][:3, 3]
+    return direction / np.linalg.norm(direction)
+
+
+def test_retargeted_limbs_follow_the_source_animation() -> None:
+    """The Tin Man's limb directions must match the source dance exactly.
+
+    This catches both a wrong local-axis conversion (arms pointing sideways)
+    and Euler keys that interpolate the long way around.
+    """
+
+    raw = fbx.load_clip(fbx.find_clip_paths()[0])
+    retargeted = fbx.load_default_clips()[0]
+    chains = (
+        ("mixamorig:LeftShoulder", "mixamorig:LeftArm"),
+        ("mixamorig:LeftArm", "mixamorig:LeftForeArm"),
+        ("mixamorig:RightShoulder", "mixamorig:RightArm"),
+        ("mixamorig:RightArm", "mixamorig:RightForeArm"),
+        ("mixamorig:LeftUpLeg", "mixamorig:LeftLeg"),
+        ("mixamorig:LeftLeg", "mixamorig:LeftFoot"),
+        ("mixamorig:RightUpLeg", "mixamorig:RightLeg"),
+        ("mixamorig:RightLeg", "mixamorig:RightFoot"),
+    )
+    for sample in range(33):
+        fraction = sample / 32
+        source_tick = raw.start_tick + raw.duration_ticks * fraction
+        donor_tick = retargeted.start_tick + retargeted.duration_ticks * fraction
+        for parent, child in chains:
+            source = _bone_direction(raw, source_tick, parent, child)
+            donor = _bone_direction(retargeted, donor_tick, parent, child)
+            angle = float(
+                np.degrees(
+                    np.arccos(np.clip(np.dot(source, donor), -1.0, 1.0))
+                )
+            )
+            assert angle < 2.0, f"{parent}->{child} at {fraction:.2f}: {angle:.1f} deg"
+
+
 def test_samba_animation_is_retargeted_onto_the_donor_rig() -> None:
     """Samba drives the Tin Man's mesh without carrying its own skeleton."""
 
