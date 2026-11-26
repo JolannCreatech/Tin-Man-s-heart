@@ -10,8 +10,11 @@ of that format to obtain:
 * the animation curves of the dance take.
 
 The original ``.fbx`` is read in place.  Nothing is converted, renamed or
-copied, and no texture or material data is used.  A small QPainter renderer in
-:mod:`diastole.ui.dance` turns the resulting vertices into a black silhouette.
+copied, and no texture or material data is used.  The Tin Man character
+(``3D_assets/tin_man/tin_man.fbx``) supplies the skinned surface used by the
+HMI; the bundled dance files supply animation, which is retargeted onto the Tin
+Man's rig.  A small QPainter renderer in :mod:`diastole.ui.dance` turns the
+resulting vertices into a black silhouette.
 """
 
 from __future__ import annotations
@@ -64,6 +67,10 @@ _ONE3 = (1.0, 1.0, 1.0)
 # The directory name in the brief is ``3D_assests``; the supplied directory is
 # ``3D_assets``.  Both are checked so the documented path and the real path work.
 _ASSET_DIRNAMES = ("3D_assets", "3D_assests")
+
+# The Tin Man is the HMI character.  It lives in its own folder so the dance
+# clips can stay animation sources instead of being discovered as the donor.
+_TIN_MAN_RELPATH = Path("tin_man") / "tin_man.fbx"
 
 _Float3 = tuple[float, float, float]
 
@@ -753,7 +760,11 @@ def _has_mesh(path: Path) -> bool:
 
 
 def find_clip_paths() -> tuple[Path, ...]:
-    """Find every bundled FBX, with mesh-bearing files first."""
+    """Find every bundled dance FBX, with mesh-bearing files first.
+
+    The Tin Man lives in a subfolder and is deliberately not listed here; it is
+    resolved by :func:`find_mesh_donor_path` and used as the shared skin.
+    """
 
     for dirname in _ASSET_DIRNAMES:
         directory = RESOURCE_ROOT / dirname
@@ -778,9 +789,30 @@ def find_clip_paths() -> tuple[Path, ...]:
     return ()
 
 
-def find_clip_path() -> Path | None:
-    """Find the first FBX (mesh-bearing first) without modifying it."""
+def find_mesh_donor_path() -> Path | None:
+    """Find the FBX whose skin drives the dance panel.
 
+    The Tin Man is the intended HMI character.  If its asset is unavailable,
+    fall back to the first mesh-bearing dance so the panel still has a
+    character instead of failing outright.
+    """
+
+    for dirname in _ASSET_DIRNAMES:
+        candidate = RESOURCE_ROOT / dirname / _TIN_MAN_RELPATH
+        if candidate.is_file() and _has_mesh(candidate):
+            return candidate
+    for path in find_clip_paths():
+        if _has_mesh(path):
+            return path
+    return None
+
+
+def find_clip_path() -> Path | None:
+    """Find the FBX whose skin drives the panel, without modifying it."""
+
+    donor = find_mesh_donor_path()
+    if donor is not None:
+        return donor
     paths = find_clip_paths()
     return paths[0] if paths else None
 
@@ -949,14 +981,10 @@ def _load_clip(
     ticks_per_second = _ticks_per_second(roots, curves.values())
 
     # -- geometry and skin -------------------------------------------------
-    # Keep the source models for retargeting before an animation-only clip
-    # adopts the donor's skinned rig.
+    # Keep the source models for retargeting before a clip adopts the donor's
+    # skinned rig.
     source_models = models
     geometries = [obj for obj in objects if obj[0] == "Geometry" and _value(obj, "Vertices")]
-    if not geometries and mesh_donor is None:
-        raise ValueError(
-            f"{path.name} does not contain a mesh and no skin donor was supplied"
-        )
 
     def build_mesh(geometry: Any) -> tuple[_Mesh, dict[str, np.ndarray]]:
         vertices = np.asarray(_value(geometry, "Vertices"), dtype=np.float32).reshape(-1, 3)
@@ -1046,25 +1074,29 @@ def _load_clip(
         )
         return mesh, links
 
-    if geometries:
+    if mesh_donor is not None:
+        # The HMI character (the Tin Man) supplies the surface, bind matrices
+        # and hierarchy.  The source file only supplies animation, which is
+        # re-expressed as deltas from its own bind pose onto the donor's rig.
+        mesh = mesh_donor.mesh
+        bone_names = list(mesh_donor.bone_names)
+        inverse_bind = list(mesh_donor.inverse_bind)
+        channels = _retarget_channels(source_models, channels, mesh_donor.models)
+        models = mesh_donor.models
+    else:
+        if not geometries:
+            raise ValueError(
+                f"{path.name} does not contain a mesh and no skin donor was supplied"
+            )
         # The surface is the visible character; the second Mixamo mesh is the
         # internal joint helper.  Pick the largest skinned geometry generically.
         geometry = max(geometries, key=lambda item: len(_value(item, "Vertices")) // 3)
         mesh, links = build_mesh(geometry)
 
         bone_names = list(links)
-        inverse_bind: list[np.ndarray] = []
-        for name in bone_names:
-            inverse_bind.append(np.linalg.inv(links[name]))
+        inverse_bind = [np.linalg.inv(links[name]) for name in bone_names]
         inverse_bind.append(np.eye(4, dtype=np.float64))
         bone_names.append(_IDENTITY_BONE)
-    else:
-        assert mesh_donor is not None
-        mesh = mesh_donor.mesh
-        bone_names = list(mesh_donor.bone_names)
-        inverse_bind = list(mesh_donor.inverse_bind)
-        channels = _retarget_channels(source_models, channels, mesh_donor.models)
-        models = mesh_donor.models
 
     if beats_per_loop is None:
         beats_per_loop = max(
@@ -1111,30 +1143,42 @@ def _load_clip(
 
 @lru_cache(maxsize=1)
 def load_default_clips() -> tuple[DanceClip, ...]:
-    """Load all bundled dances.
+    """Load the bundled dances on the Tin Man's skin.
 
-    The first clip's skin is lent to animation-only files.
+    ``3D_assets/tin_man/tin_man.fbx`` is the HMI character and the only mesh
+    donor.  Each dance file supplies animation only; its rotations and root
+    translation are retargeted onto the Tin Man rig.  When the Tin Man is
+    missing, the first mesh-bearing dance is used as the donor so the panel
+    still works.
     """
 
     paths = find_clip_paths()
     if not paths:
         searched = ", ".join(str(RESOURCE_ROOT / name) for name in _ASSET_DIRNAMES)
         raise FileNotFoundError(f"no .fbx dance asset found in {searched}")
+
+    donor_path = find_mesh_donor_path()
+    donor = load_clip(donor_path) if donor_path is not None else None
+
     clips: list[DanceClip] = []
     for path in paths:
-        donor = clips[0] if clips else None
-        clips.append(
-            load_clip(
+        if donor is None and clips:
+            donor = clips[0]
+        clip = (
+            donor
+            if donor is not None and path == donor_path
+            else load_clip(
                 path,
                 mesh_donor=donor,
                 beats_per_loop=_BUNDLED_BEATS_PER_LOOP.get(path.stem),
             )
         )
+        clips.append(clip)
     return tuple(clips)
 
 
 @lru_cache(maxsize=1)
 def load_default_clip() -> DanceClip:
-    """Load the first bundled dance clip (the skinned one) for compatibility."""
+    """Load the first bundled dance (on the Tin Man skin) for compatibility."""
 
     return load_default_clips()[0]

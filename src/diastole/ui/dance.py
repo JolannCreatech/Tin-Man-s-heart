@@ -24,6 +24,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+import numpy as np
 from PyQt5.QtCore import QElapsedTimer, QRectF, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import (
     QBrush,
@@ -122,6 +123,32 @@ class MusicTiming:
         )
 
 
+@dataclass(frozen=True)
+class _RenderMesh:
+    """Polygon indices split by vertex count for fast projected-area math."""
+
+    quads: np.ndarray
+    quad_rows: np.ndarray
+    other_rows: tuple[int, ...]
+
+    @classmethod
+    def from_polygons(cls, polygons: Sequence[Sequence[int]]) -> "_RenderMesh":
+        quad_rows: list[int] = []
+        quads: list[Sequence[int]] = []
+        other_rows: list[int] = []
+        for row, polygon in enumerate(polygons):
+            if len(polygon) == 4:
+                quad_rows.append(row)
+                quads.append(polygon)
+            else:
+                other_rows.append(row)
+        return cls(
+            quads=np.asarray(quads, dtype=np.int32).reshape(-1, 4),
+            quad_rows=np.asarray(quad_rows, dtype=np.int32),
+            other_rows=tuple(other_rows),
+        )
+
+
 class DanceWidget(QWidget):
     """A self-contained, looping black-silhouette dance panel."""
 
@@ -149,6 +176,7 @@ class DanceWidget(QWidget):
         self._clips = tuple(clips)
         self._clip_index = 0
         self._clip: DanceClip | None = self._clips[0] if self._clips else None
+        self._render_meshes: dict[int, tuple[object, _RenderMesh]] = {}
         self._framing_span = self._common_span()
         self._beats_per_loop = {
             clip.name: max(1.0, float(clip.beats_per_loop)) for clip in self._clips
@@ -526,6 +554,58 @@ class DanceWidget(QWidget):
             painter.drawLine(int(rect.left()), int(y), int(rect.right()), int(y))
             y += spacing
 
+    def _render_mesh(self, clip: DanceClip) -> _RenderMesh:
+        """Return the cached polygon split for a clip's shared mesh."""
+
+        key = id(clip.mesh)
+        cached = self._render_meshes.get(key)
+        if cached is None or cached[0] is not clip.mesh:
+            data = _RenderMesh.from_polygons(clip.mesh.polygons)
+            self._render_meshes[key] = (clip.mesh, data)
+            return data
+        return cached[1]
+
+    @staticmethod
+    def _projected_areas(
+        clip: DanceClip,
+        render: _RenderMesh,
+        xs: np.ndarray,
+        ys: np.ndarray,
+    ) -> np.ndarray:
+        """Shoelace area of every polygon in screen space.
+
+        Most of the character is quads, so those are evaluated in one NumPy
+        batch; the few triangles and high-sided caps stay in a small loop.
+        """
+
+        areas = np.empty(len(clip.mesh.polygons), dtype=np.float64)
+        if render.quad_rows.size:
+            quad = render.quads
+            x = xs[quad]
+            y = ys[quad]
+            areas[render.quad_rows] = 0.5 * (
+                x[:, 0] * y[:, 1]
+                - x[:, 1] * y[:, 0]
+                + x[:, 1] * y[:, 2]
+                - x[:, 2] * y[:, 1]
+                + x[:, 2] * y[:, 3]
+                - x[:, 3] * y[:, 2]
+                + x[:, 3] * y[:, 0]
+                - x[:, 0] * y[:, 3]
+            )
+
+        polygons = clip.mesh.polygons
+        for row in render.other_rows:
+            polygon = polygons[row]
+            area = 0.0
+            last_x, last_y = xs[polygon[-1]], ys[polygon[-1]]
+            for index in polygon:
+                x, y = xs[index], ys[index]
+                area += last_x * y - x * last_y
+                last_x, last_y = x, y
+            areas[row] = 0.5 * area
+        return areas
+
     def _paint_character(self, painter: QPainter, rect: QRectF) -> None:
         assert self._clip is not None
         clip = self._clip
@@ -540,29 +620,44 @@ class DanceWidget(QWidget):
         screen_x = rect.center().x() + (points[:, 0] - center_x) * scale
         screen_y = ground_y - (points[:, 1] - min_y) * scale
 
-        # One path instead of ~17k QPolygonF/QPointF objects per frame.  The
-        # mesh has mixed polygon winding, so normalise each subpath before a
-        # winding-fill union; otherwise overlapping faces cancel out.
+        render = self._render_mesh(clip)
+        areas = self._projected_areas(clip, render, screen_x, screen_y)
+
+        # A closed mesh projects both its front and back faces onto the same
+        # silhouette.  Drawing one winding half therefore removes half the
+        # subpaths without changing a pixel; the Tin Man has ~41k polygons.
+        # Keep the larger half so open or one-sided details stay covered.
+        positive = areas > 0.0
+        negative = areas < 0.0
+        if int(positive.sum()) >= int(negative.sum()):
+            selected = positive
+            reverse = False
+        else:
+            selected = negative
+            reverse = True
+
+        # One path instead of ~20k QPolygonF/QPointF objects per frame.  The
+        # selected half already shares one winding direction; only the negative
+        # half needs reversing before a winding-fill union.
         xs = screen_x.tolist()
         ys = screen_y.tolist()
+        polygons = clip.mesh.polygons
         path = QPainterPath()
         path.setFillRule(Qt.WindingFill)
-        for polygon in clip.mesh.polygons:
-            area = 0.0
-            last_x, last_y = xs[polygon[-1]], ys[polygon[-1]]
-            for index in polygon:
-                x, y = xs[index], ys[index]
-                area += last_x * y - x * last_y
-                last_x, last_y = x, y
-            if area < 0:
+        move_to = path.moveTo
+        line_to = path.lineTo
+        close = path.closeSubpath
+        for row in np.flatnonzero(selected).tolist():
+            polygon = polygons[row]
+            if reverse:
                 polygon = polygon[::-1]
             first = polygon[0]
-            path.moveTo(xs[first], ys[first])
+            move_to(xs[first], ys[first])
             for index in polygon[1:]:
-                path.lineTo(xs[index], ys[index])
-            path.closeSubpath()
+                line_to(xs[index], ys[index])
+            close()
 
-        # Antialiasing a 17k-subpath fill costs ~40 ms offscreen.  A crisp
+        # Antialiasing a large subpath fill costs ~40 ms offscreen.  A crisp
         # silhouette is visually sufficient here and keeps the UI off the
         # audio thread's CPU budget.
         painter.setRenderHint(QPainter.Antialiasing, False)

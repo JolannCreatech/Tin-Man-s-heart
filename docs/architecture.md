@@ -90,14 +90,16 @@ describe how the session played rather than only how it ended.
 The centre panel is now an ordinary `QWidget` (`ui/dance.py`) embedded in the
 same fullscreen `MainWindow`; there is no Blender window, renderer process or
 second GUI. `ui/dance_fbx.py` contains a small read-only binary FBX parser that
-loads both bundled files in place. `Snake Hip Hop Dance.fbx` is the skinned
-donor: it supplies the surface mesh, bone bind matrices/weights, hierarchy and
-hip-hop animation. `Samba Dancing.fbx` has no geometry, so its 52 `mixamorig7:*`
-animation bones are matched by suffix to the donor's `mixamorig:*` rig. Each
-Samba rotation is converted to a delta from the source bind pose and applied to
-the donor rest pose before being converted back to FBX order-0 Euler angles;
-root translation is offset by the difference between the two rest positions.
-The animation-only clip then reuses the donor mesh and bind matrices exactly.
+loads the assets in place. `3D_assets/tin_man/tin_man.fbx` is the HMI character
+and the only mesh donor: it supplies the surface, bone bind matrices/weights and
+hierarchy. `Snake Hip Hop Dance.fbx` and `Samba Dancing.fbx` supply animation
+only, even though the Snake file also carries a (now unused) Mixamo mesh. Their
+`mixamorig7:*` animation bones are matched by suffix to the Tin Man's
+`mixamorig:*` rig (25 bones plus an identity fallback). Each source rotation is
+converted to a delta from its own bind pose and applied to the Tin Man's rest
+pose before being converted back to FBX order-0 Euler angles; root translation
+is offset by the difference between the two rest positions. Both clips then
+reuse the Tin Man mesh and bind matrices exactly.
 Each frame the active clip computes world-space vertices with NumPy and
 `QPainter` fills the projected polygons with solid black over a light animated
 magenta/cyan/yellow wash. The clip's lowest point is pinned to the widget's
@@ -105,13 +107,14 @@ bottom edge so the panel acts as the ground plane. All clips share one framing
 span, so the model keeps the same 3D scale when the dance switches.
 No materials, textures, lights or shadows are used, and no asset is converted
 or duplicated. Playback time is read from the FBX version/timecode definition:
-these 7700 files use the FBX 7 ktime base (46_186_158_000 ktimes/s), and their
-`TimeMode` 6 means the baked keys land on 30 fps frames. The clips therefore
-loop in 15.27 s and 19.8 s rather than at the earlier misread 100 fps.
+the 7700 dance files use the FBX 7 ktime base (46_186_158_000 ktimes/s), and
+their `TimeMode` 6 means the baked keys land on 30 fps frames. The clips
+therefore loop in 15.27 s and 19.8 s rather than at the earlier misread 100 fps.
 Skinning uses FBX order-0 Euler rotations (`Rz @ Ry @ Rx`) and the clusters'
 `TransformLink` matrices as bone bind poses; their `Transform` values are the
 per-bone skinning offsets, not a mesh transform. Sampled hip-hop vertices match
-Blender's FBX importer to within a few micrometres.
+Blender's FBX importer to within a few micrometres when the Snake clip is loaded
+with its own skin; the default clip retargets that animation onto the Tin Man.
 
 `DanceWidget` holds both clips and switches to the next one whenever the current
 loop wraps, so the panel alternates automatically. `animation_names()` lists the
@@ -144,7 +147,7 @@ widget established where the time actually goes before any code changed:
 | Path | Before | After |
 |---|---|---|
 | `DanceClip.pose()` (skinning) | 7.4 ms/call, ~2030 NumPy allocations | 2.9–3.0 ms/call |
-| Full widget paint (offscreen software raster) | 50–54 ms | 31 ms |
+| Full widget paint (offscreen software raster) | 50–54 ms | 31 ms; ~29 ms for the Tin Man half-mesh |
 | `QPolygonF`/`QPointF` construction | 34.3 ms/frame (~86 600 Qt objects) | none (single path) |
 | Effective visualizer rate | ~19 fps | adapts; 30 fps when cheap, ≥10 fps under load |
 | Real MRT2 `step()` | 24.6 ms mean / 25.8 ms p95 (40 ms budget) | unchanged |
@@ -178,12 +181,15 @@ Dance-side optimizations, all confined to the measured hot paths:
   matrix products, skips zero-weight slots (87 % of vertices have one
   influence) and computes in float32. Tests assert the fast Euler path matches
   the reference and animation still matches Blender's importer.
-- `ui/dance.py` replaces ~17 000 `drawPolygon` calls and ~86 600 Qt point
-  objects with one `QPainterPath`. Polygon winding is normalised before a
-  winding-fill union — without it the mixed-winding faces cancel and the
-  silhouette disappears. Antialiasing is disabled for the silhouette only
-  (the background keeps it): a 17 k-subpath antialiased fill alone cost
-  ~40 ms offscreen versus ~4 ms without.
+- `ui/dance.py` replaces thousands of `drawPolygon` calls and Qt point objects
+  with one `QPainterPath`. Polygon winding is normalised before a winding-fill
+  union — without it the mixed-winding faces cancel and the silhouette
+  disappears. The Tin Man's closed ~41 k-polygon mesh projects front and back
+  faces onto the same silhouette, so only the larger winding half is drawn:
+  that halves the subpaths with pixel-identical results for both dances.
+  Antialiasing is disabled for the silhouette only (the background keeps it): a
+  large antialiased subpath fill alone cost ~40 ms offscreen versus ~4 ms
+  without.
 - `DanceWidget` now adapts: `frame_interval` lives in 33–100 ms. Underruns or a
   buffer fraction below 0.25 force the 100 ms floor for ~3 s; paint cost above
   14 ms ratchets the interval up in 10 ms steps and cheap frames let it recover

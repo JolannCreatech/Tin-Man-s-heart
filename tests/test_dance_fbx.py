@@ -1,6 +1,8 @@
-"""Regression checks for the bundled Mixamo FBX animation pipeline."""
+"""Regression checks for the bundled FBX dance and Tin Man pipeline."""
 
 from __future__ import annotations
+
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -9,8 +11,17 @@ from diastole.ui import dance_fbx as fbx
 
 
 @pytest.fixture(scope="module")
-def clip() -> fbx.DanceClip:
-    return fbx.load_default_clip()
+def snake_path() -> Path:
+    """The raw hip-hop file, before it borrows the Tin Man's skin."""
+
+    return fbx.find_clip_paths()[0]
+
+
+@pytest.fixture(scope="module")
+def clip(snake_path: Path) -> fbx.DanceClip:
+    """The raw Mixamo clip with its own mesh, used as the Blender reference."""
+
+    return fbx.load_clip(snake_path)
 
 
 def _static_globals(clip: fbx.DanceClip) -> dict[str, np.ndarray]:
@@ -36,10 +47,10 @@ def _static_globals(clip: fbx.DanceClip) -> dict[str, np.ndarray]:
     return result
 
 
-def _transform_links() -> dict[str, np.ndarray]:
+def _transform_links(path: Path) -> dict[str, np.ndarray]:
     """Global bind matrices recorded in the FBX skin clusters."""
 
-    roots = fbx._parse_nodes(fbx.find_clip_path())
+    roots = fbx._parse_nodes(path)
     objects = fbx._find(roots, "Objects")[0][2]
     connections = fbx._find(roots, "Connections")[0][2]
     model_names = {
@@ -96,11 +107,13 @@ _REFERENCE_VERTICES = {
 _REFERENCE_INDICES = (0, 5000, 10000, 15000)
 
 
-def test_static_bone_transforms_match_fbx_bind_pose(clip: fbx.DanceClip) -> None:
+def test_static_bone_transforms_match_fbx_bind_pose(
+    clip: fbx.DanceClip, snake_path: Path
+) -> None:
     """The extrinsic-XYZ fix must reconstruct every FBX bind matrix."""
 
     rest = _static_globals(clip)
-    links = _transform_links()
+    links = _transform_links(snake_path)
     assert links
     for name, bind_matrix in links.items():
         assert np.allclose(rest[name], bind_matrix, atol=1e-3), name
@@ -147,24 +160,40 @@ def test_clips_declare_their_beat_relationship() -> None:
     assert snake.beats_per_loop != samba.beats_per_loop
 
 
-def test_default_clips_include_skinned_and_animation_only_files() -> None:
-    """Both bundled FBXs are discovered with the skinned one used as the donor."""
+def test_tin_man_is_the_default_mesh_donor() -> None:
+    """The HMI character is the Tin Man, not either Mixamo dance file."""
 
-    paths = fbx.find_clip_paths()
-    assert len(paths) == 2
-    assert "Snake" in paths[0].name
-    assert "Samba" in paths[1].name
+    donor_path = fbx.find_mesh_donor_path()
+    assert donor_path is not None
+    assert donor_path.name == "tin_man.fbx"
+    assert donor_path.parent.name == "tin_man"
+    assert fbx.find_clip_path() == donor_path
 
     clips = fbx.load_default_clips()
-    assert [clip.name for clip in clips] == [path.stem for path in paths]
-    assert clips[0].mesh is clips[1].mesh, "the Samba clip must reuse the first skin"
+    assert [clip.name for clip in clips] == ["Snake Hip Hop Dance", "Samba Dancing"]
+    assert clips[0].mesh is clips[1].mesh, "both dances must share one skin"
     assert fbx.load_default_clip() is clips[0]
 
 
+def test_tin_man_asset_has_its_expected_rig() -> None:
+    """The bundled Tin Man keeps the geometry and bones the HMI renders."""
+
+    donor_path = fbx.find_mesh_donor_path()
+    assert donor_path is not None
+    tin_man = fbx.load_clip(donor_path)
+    assert len(tin_man.mesh.vertices) == 41_840
+    assert len(tin_man.mesh.polygons) == 40_888
+    assert len(tin_man.bone_names) == 26
+    assert "mixamorig:Hips" in tin_man.bone_names
+    assert np.isfinite(tin_man.pose(tin_man.start_tick)).all()
+    assert tin_man.duration_seconds > 0.0
+
+
 def test_samba_animation_is_retargeted_onto_the_donor_rig() -> None:
-    """Samba drives the first dance's mesh without carrying its own skeleton."""
+    """Samba drives the Tin Man's mesh without carrying its own skeleton."""
 
     snake, samba = fbx.load_default_clips()
+    assert samba.mesh is snake.mesh
     assert samba.models is snake.models
     assert samba.bone_names == snake.bone_names
     for name, inverse in zip(samba.bone_names, samba.inverse_bind):
@@ -172,7 +201,7 @@ def test_samba_animation_is_retargeted_onto_the_donor_rig() -> None:
         assert np.allclose(inverse, donor_inverse)
 
     assert all(not name.startswith("mixamorig7:") for name in samba.channels)
-    assert len(samba.channels) >= 50
+    assert len(samba.channels) >= 20
     assert samba.duration_seconds == pytest.approx(19.8, abs=0.01)
     assert np.allclose(
         samba.pose(samba.start_tick), samba.pose(samba.end_tick), atol=1e-2

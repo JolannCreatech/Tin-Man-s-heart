@@ -475,6 +475,9 @@ def test_dance_widget_accepts_snapshots_without_audio(qt_app: QApplication) -> N
     assert dance.clip.duration_ticks > 0
     assert dance.clip.ticks_per_second == 46_186_158_000
     assert dance.clip.duration_seconds == pytest.approx(15.27, abs=0.01)
+    assert len(dance.clip.mesh.vertices) == 41_840, "the HMI character is the Tin Man"
+    assert len(dance.clip.mesh.polygons) == 40_888
+    assert dance.clip.bone_names[0] == "mixamorig:Hips"
     channels = next(iter(dance.clip.channels.values()))
     curve = next(iter(next(iter(channels.values())).values()))
     assert int(curve.times[1]) - int(curve.times[0]) == pytest.approx(
