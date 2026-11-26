@@ -686,6 +686,421 @@ def _unwrap_euler(values: np.ndarray) -> np.ndarray:
     return unwrapped
 
 
+# ---------------------------------------------------------------------------
+# Skeleton-aware retargeting helpers
+# ---------------------------------------------------------------------------
+
+_LEG_SIDES = ("Left", "Right")
+_LEG_CHAIN = ("UpLeg", "Leg", "Foot")
+
+
+def _bone_world_matrix(
+    models: dict[str, _Model],
+    channels: dict[str, dict[str, dict[str, _Curve]]],
+    name: str,
+    tick: float,
+) -> np.ndarray:
+    """World matrix of one model, walking up its parent chain."""
+
+    model = models[name]
+    local = _local_matrix(model, channels, tick)
+    parent = model.parent
+    if parent is None or parent not in models:
+        return local
+    return _bone_world_matrix(models, channels, parent, tick) @ local
+
+
+def _rotation_only(matrix: np.ndarray) -> np.ndarray:
+    """Orthonormal 3x3 rotation part of a world matrix."""
+
+    rotation = np.asarray(matrix, dtype=np.float64)[:3, :3]
+    left, _, right = np.linalg.svd(rotation)
+    return left @ right
+
+
+def _rest_bone_position(models: dict[str, _Model], name: str) -> np.ndarray:
+    return _bone_world_matrix(models, {}, name, 0.0)[:3, 3]
+
+
+def _leg_length(models: dict[str, _Model], side: str) -> float:
+    """Rest length of one thigh-plus-shin chain, in world units."""
+
+    names = []
+    for short in _LEG_CHAIN:
+        resolved = _donor_bone_name(f"mixamorig:{side}{short}", set(models))
+        if resolved is None:
+            return 0.0
+        names.append(resolved)
+    up, leg, foot = (_rest_bone_position(models, name) for name in names)
+    return float(np.linalg.norm(leg - up) + np.linalg.norm(foot - leg))
+
+
+def _leg_length_ratio(
+    source_models: dict[str, _Model], donor_models: dict[str, _Model]
+) -> float:
+    """How much shorter the donor's legs are than the source's."""
+
+    ratios = []
+    for side in _LEG_SIDES:
+        source = _leg_length(source_models, side)
+        donor = _leg_length(donor_models, side)
+        if source > 1e-6 and donor > 1e-6:
+            ratios.append(donor / source)
+    return float(np.mean(ratios)) if ratios else 1.0
+
+
+def _hip_offset_residual(
+    source_models: dict[str, _Model],
+    donor_models: dict[str, _Model],
+    ratio: float,
+) -> np.ndarray:
+    """Hip-joint offsets that do not scale with the legs.
+
+    The donor's pelvis is a different width, so its hip joints are not an exact
+    scaled copy of the source's.  The Hips rotation swings that mismatch around;
+    the root translation compensates for it so the feet do not drift with every
+    hip turn.
+    """
+
+    residuals = []
+    for side in _LEG_SIDES:
+        source_name = _donor_bone_name(f"mixamorig:{side}UpLeg", set(source_models))
+        donor_name = _donor_bone_name(f"mixamorig:{side}UpLeg", set(donor_models))
+        if source_name is None or donor_name is None:
+            continue
+        source_offset = np.asarray(
+            source_models[source_name].props.get("Lcl Translation", _ZERO3),
+            dtype=np.float64,
+        )
+        donor_offset = np.asarray(
+            donor_models[donor_name].props.get("Lcl Translation", _ZERO3),
+            dtype=np.float64,
+        )
+        residuals.append(ratio * source_offset - donor_offset)
+    return np.mean(residuals, axis=0) if residuals else np.zeros(3, dtype=np.float64)
+
+
+def _shortest_arc(source: np.ndarray, target: np.ndarray) -> np.ndarray:
+    """Rotation matrix taking unit vector ``source`` onto ``target``."""
+
+    source = source / np.linalg.norm(source)
+    target = target / np.linalg.norm(target)
+    cross = np.cross(source, target)
+    dot = float(np.clip(np.dot(source, target), -1.0, 1.0))
+    length = float(np.linalg.norm(cross))
+    if length < 1e-9:
+        if dot > 0.0:
+            return np.eye(3, dtype=np.float64)
+        axis = np.cross(source, (1.0, 0.0, 0.0))
+        if np.linalg.norm(axis) < 1e-6:
+            axis = np.cross(source, (0.0, 0.0, 1.0))
+        axis /= np.linalg.norm(axis)
+        angle = math.pi
+    else:
+        axis = cross / length
+        angle = math.acos(dot)
+    skew = np.array(
+        [
+            [0.0, -axis[2], axis[1]],
+            [axis[2], 0.0, -axis[0]],
+            [-axis[1], axis[0], 0.0],
+        ]
+    )
+    return np.eye(3) + math.sin(angle) * skew + (1.0 - math.cos(angle)) * (skew @ skew)
+
+
+def _spin_from_world(
+    model: _Model, parent_rotation: np.ndarray, world_rotation: np.ndarray
+) -> _Float3:
+    """Euler spin that gives ``world_rotation`` under ``parent_rotation``."""
+
+    pre = _euler(model.props.get("PreRotation", _ZERO3))[:3, :3]
+    post = _euler(model.props.get("PostRotation", _ZERO3))[:3, :3]
+    local = parent_rotation.T @ world_rotation
+    return _euler_from_matrix(pre.T @ local @ post)
+
+
+def _foot_local_vertices(
+    mesh: _Mesh,
+    bone_names: tuple[str, ...],
+    inverse_bind: tuple[np.ndarray, ...],
+    bone_name: str,
+) -> np.ndarray | None:
+    """Vertices skinned to one foot, expressed in that bone's local frame."""
+
+    try:
+        slot = bone_names.index(bone_name)
+    except ValueError:
+        return None
+    rows = np.flatnonzero(
+        (mesh.bone_indices == slot).any(axis=1) & (mesh.weights > 0.5).any(axis=1)
+    )
+    if rows.size == 0:
+        return None
+    vertices = mesh.vertices[rows]
+    homogeneous = np.concatenate(
+        [vertices, np.ones((rows.size, 1), dtype=np.float64)], axis=1
+    )
+    return (inverse_bind[slot] @ homogeneous.T).T[:, :3]
+
+
+def _smooth_floor(values: np.ndarray, window: int = 15) -> np.ndarray:
+    """Median-filter a looping floor curve to remove single-foot spikes.
+
+    A swinging boot corner can dip below the planted foot for a few keys.
+    Grounding on that corner would jerk the whole character upwards, so the
+    target floor is the local median instead.
+    """
+
+    if window <= 1 or len(values) < window:
+        return values.copy()
+    pad = window // 2
+    padded = np.concatenate([values[-pad:], values, values[:pad]])
+    return np.array(
+        [np.median(padded[index : index + window]) for index in range(len(values))]
+    )
+
+
+def _lock_feet(
+    source_models: dict[str, _Model],
+    source_channels: dict[str, dict[str, dict[str, _Curve]]],
+    donor: DanceClip,
+    donor_channels: dict[str, dict[str, dict[str, _Curve]]],
+    reference_tick: float,
+    ratio: float,
+) -> None:
+    """Plant the donor's feet on a scaled copy of the source's foot motion.
+
+    Copying world orientations alone makes the feet follow the source's angles,
+    not its positions: the Tin Man's shorter legs then skate across the floor.
+    Each ankle is therefore driven to the source ankle's world position scaled
+    by ``ratio`` (with a constant offset that preserves the first pose), and a
+    two-bone IK solve writes the thigh, shin and foot rotations that reach it.
+    The foot keeps its source world orientation so the sole stays flat.
+
+    The Tin Man's boots are much deeper than the source's feet, so a swinging
+    boot corner would otherwise dip below the planted sole and make the whole
+    character bob when the panel grounds each frame.  The foot targets are
+    therefore raised whenever a boot would fall below a median-filtered floor.
+    """
+
+    donor_models = donor.models
+    chains: dict[str, dict[str, tuple[str, str]]] = {}
+    for side in _LEG_SIDES:
+        names: dict[str, tuple[str, str]] = {}
+        for short in _LEG_CHAIN:
+            source_name = _donor_bone_name(f"mixamorig:{side}{short}", set(source_models))
+            donor_name = _donor_bone_name(f"mixamorig:{side}{short}", set(donor_models))
+            if source_name is None or donor_name is None:
+                names = {}
+                break
+            names[short] = (source_name, donor_name)
+        if names:
+            chains[side] = names
+    if not chains:
+        return
+
+    ticks = sorted(
+        {
+            int(tick)
+            for names in chains.values()
+            for short in _LEG_CHAIN
+            for curve in donor_channels.get(names[short][1], {})
+            .get("Lcl Rotation", {})
+            .values()
+            for tick in curve.times
+        }
+    )
+    if not ticks:
+        return
+
+    # Anchor each foot so the reference pose is unchanged and every later
+    # ankle position is a scaled copy of the source's.
+    anchors: dict[str, np.ndarray] = {}
+    for side, names in chains.items():
+        source_hip = _bone_world_matrix(
+            source_models, source_channels, names["UpLeg"][0], reference_tick
+        )[:3, 3]
+        donor_hip = _bone_world_matrix(
+            donor_models, donor_channels, names["UpLeg"][1], reference_tick
+        )[:3, 3]
+        anchors[side] = donor_hip - ratio * source_hip
+
+    # Target ankle positions, before the reach clamp, for every key.
+    targets: dict[str, np.ndarray] = {}
+    for side, names in chains.items():
+        source_foot = names["Foot"][0]
+        targets[side] = np.array(
+            [
+                anchors[side]
+                + ratio
+                * _bone_world_matrix(
+                    source_models, source_channels, source_foot, tick
+                )[:3, 3]
+                for tick in ticks
+            ],
+            dtype=np.float64,
+        )
+
+    # The lowest boot point follows the ankle translation, so it can be
+    # predicted from the preserved foot rotation without skinning the mesh.
+    foot_vertices = {
+        side: _foot_local_vertices(
+            donor.mesh, donor.bone_names, donor.inverse_bind, names["Foot"][1]
+        )
+        for side, names in chains.items()
+    }
+    floor = np.empty(len(ticks), dtype=np.float64)
+    for row, tick in enumerate(ticks):
+        low = float("inf")
+        for side, names in chains.items():
+            local = foot_vertices.get(side)
+            if local is None:
+                continue
+            rotation = _rotation_only(
+                _bone_world_matrix(
+                    donor_models, donor_channels, names["Foot"][1], tick
+                )
+            )
+            low = min(
+                low,
+                float(
+                    targets[side][row, 1]
+                    + (local @ rotation[1, :]).min()
+                ),
+            )
+        floor[row] = low if math.isfinite(low) else 0.0
+    floor = _smooth_floor(floor)
+
+    spins: dict[str, np.ndarray] = {
+        names[short][1]: np.empty((len(ticks), 3), dtype=np.float64)
+        for names in chains.values()
+        for short in _LEG_CHAIN
+    }
+
+    for row, tick in enumerate(ticks):
+        for side, names in chains.items():
+            source_up, donor_up = names["UpLeg"]
+            source_leg, donor_leg = names["Leg"]
+            source_foot, donor_foot = names["Foot"]
+
+            source_ankle = _bone_world_matrix(
+                source_models, source_channels, source_foot, tick
+            )[:3, 3]
+            donor_hip = _bone_world_matrix(
+                donor_models, donor_channels, donor_up, tick
+            )[:3, 3]
+            donor_knee = _bone_world_matrix(
+                donor_models, donor_channels, donor_leg, tick
+            )[:3, 3]
+            donor_ankle = _bone_world_matrix(
+                donor_models, donor_channels, donor_foot, tick
+            )[:3, 3]
+
+            thigh = float(np.linalg.norm(donor_knee - donor_hip))
+            shin = float(np.linalg.norm(donor_ankle - donor_knee))
+            if thigh < 1e-6 or shin < 1e-6:
+                continue
+
+            target = targets[side][row].copy()
+            local = foot_vertices.get(side)
+            if local is not None:
+                foot_rotation = _rotation_only(
+                    _bone_world_matrix(
+                        donor_models, donor_channels, donor_foot, tick
+                    )
+                )
+                lowest = float(target[1] + (local @ foot_rotation[1, :]).min())
+                if lowest < floor[row]:
+                    target[1] += floor[row] - lowest
+            direction = target - donor_hip
+            distance = float(np.linalg.norm(direction))
+            if distance < 1e-9:
+                direction = donor_knee - donor_hip
+                distance = float(np.linalg.norm(direction))
+            if distance < 1e-9:
+                continue
+            unit = direction / distance
+            distance = float(
+                np.clip(distance, abs(thigh - shin) + 1e-6, (thigh + shin) * 0.999)
+            )
+            target = donor_hip + unit * distance
+
+            knee_offset = donor_knee - donor_hip
+            pole = knee_offset - np.dot(knee_offset, unit) * unit
+            if np.linalg.norm(pole) < 1e-6:
+                source_knee = _bone_world_matrix(
+                    source_models, source_channels, source_leg, tick
+                )[:3, 3]
+                source_hip = _bone_world_matrix(
+                    source_models, source_channels, source_up, tick
+                )[:3, 3]
+                source_direction = source_ankle - source_hip
+                source_direction /= np.linalg.norm(source_direction)
+                knee_offset = source_knee - source_hip
+                pole = knee_offset - np.dot(knee_offset, source_direction) * source_direction
+            pole /= np.linalg.norm(pole)
+
+            along = (thigh * thigh - shin * shin + distance * distance) / (
+                2.0 * distance
+            )
+            across = math.sqrt(max(thigh * thigh - along * along, 0.0))
+            new_knee = donor_hip + unit * along + pole * across
+
+            thigh_rotation = _rotation_only(
+                _bone_world_matrix(donor_models, donor_channels, donor_up, tick)
+            )
+            thigh_axis = thigh_rotation.T @ (
+                (donor_knee - donor_hip) / np.linalg.norm(donor_knee - donor_hip)
+            )
+            thigh_direction = (new_knee - donor_hip) / np.linalg.norm(new_knee - donor_hip)
+            new_thigh_rotation = (
+                _shortest_arc(thigh_rotation @ thigh_axis, thigh_direction)
+                @ thigh_rotation
+            )
+            parent = donor_models[donor_up].parent
+            parent_rotation = (
+                _rotation_only(
+                    _bone_world_matrix(donor_models, donor_channels, parent, tick)
+                )
+                if parent is not None and parent in donor_models
+                else np.eye(3, dtype=np.float64)
+            )
+            spins[donor_up][row] = _spin_from_world(
+                donor_models[donor_up], parent_rotation, new_thigh_rotation
+            )
+
+            shin_rotation = _rotation_only(
+                _bone_world_matrix(donor_models, donor_channels, donor_leg, tick)
+            )
+            shin_axis = shin_rotation.T @ (
+                (donor_ankle - donor_knee) / np.linalg.norm(donor_ankle - donor_knee)
+            )
+            shin_direction = (target - new_knee) / np.linalg.norm(target - new_knee)
+            new_shin_rotation = (
+                _shortest_arc(shin_rotation @ shin_axis, shin_direction) @ shin_rotation
+            )
+            spins[donor_leg][row] = _spin_from_world(
+                donor_models[donor_leg], new_thigh_rotation, new_shin_rotation
+            )
+
+            foot_rotation = _rotation_only(
+                _bone_world_matrix(donor_models, donor_channels, donor_foot, tick)
+            )
+            spins[donor_foot][row] = _spin_from_world(
+                donor_models[donor_foot], new_shin_rotation, foot_rotation
+            )
+
+    for donor_name, values in spins.items():
+        values = _unwrap_euler(values)
+        axes = donor_channels.setdefault(donor_name, {}).setdefault("Lcl Rotation", {})
+        for index, axis in enumerate("XYZ"):
+            axes[axis] = _Curve(
+                times=np.asarray(ticks, dtype=np.int64),
+                values=values[:, index].copy(),
+            )
+
+
 def _retarget_channels(
     source_models: dict[str, _Model],
     source_channels: dict[str, dict[str, dict[str, _Curve]]],
@@ -701,12 +1116,19 @@ def _retarget_channels(
     and written into the donor's Euler channels.  Because every bone is
     retargeted this way, the donor's world-space bone orientations match the
     source's and the limbs follow the dance regardless of the two rigs' bind
-    poses.  Only the Hips translation is retargeted; child bones keep the
-    donor's own bone lengths.
+    poses.
+
+    Root translation is scaled by the leg-length ratio so the Tin Man takes
+    steps that match its own size, and a small rotating correction cancels the
+    pelvis-width mismatch.  Child bones keep the donor's own bone lengths;
+    :func:`_lock_feet` then solves the legs so the feet land on the scaled
+    source foot positions.
     """
 
     result: dict[str, dict[str, dict[str, _Curve]]] = {}
     donor_names = set(donor_models)
+    ratio = _leg_length_ratio(source_models, donor_models)
+    hip_residual = _hip_offset_residual(source_models, donor_models, ratio)
     for source_name, properties in source_channels.items():
         donor_name = _donor_bone_name(source_name, donor_names)
         if donor_name is None:
@@ -755,14 +1177,57 @@ def _retarget_channels(
                     ),
                     dtype=np.float64,
                 )
-                offset = (
-                    np.asarray(donor_model.props.get(prop, _ZERO3), dtype=np.float64)
-                    - reference_translation
-                )
-                for index, (axis, curve) in enumerate(axes.items()):
-                    retargeted[axis] = _Curve(
-                        times=curve.times.copy(), values=curve.values + offset[index]
+                if _bone_short_name(donor_name) == "Hips":
+                    # Scale the root's travel to the donor's leg length and
+                    # cancel the rotating hip-width mismatch.  This keeps the
+                    # pelvis and the feet moving as one scaled copy of the
+                    # source instead of letting the short legs skate.
+                    donor_rest = np.asarray(
+                        donor_model.props.get(prop, _ZERO3), dtype=np.float64
                     )
+                    reference_rotation = _rotation_only(
+                        _bone_world_matrix(
+                            source_models, source_channels, source_name, reference_tick
+                        )
+                    )
+                    values = np.empty((len(ticks), 3), dtype=np.float64)
+                    for row, tick in enumerate(ticks):
+                        source_translation = np.asarray(
+                            _channel_value(
+                                source_model,
+                                source_channels,
+                                prop,
+                                source_model.props.get(prop, _ZERO3),
+                                tick,
+                            ),
+                            dtype=np.float64,
+                        )
+                        rotation = _rotation_only(
+                            _bone_world_matrix(
+                                source_models, source_channels, source_name, tick
+                            )
+                        )
+                        values[row] = (
+                            donor_rest
+                            + ratio * (source_translation - reference_translation)
+                            + (rotation - reference_rotation) @ hip_residual
+                        )
+                    for index, axis in enumerate("XYZ"):
+                        retargeted[axis] = _Curve(
+                            times=np.asarray(ticks, dtype=np.int64),
+                            values=values[:, index].copy(),
+                        )
+                else:
+                    offset = (
+                        np.asarray(
+                            donor_model.props.get(prop, _ZERO3), dtype=np.float64
+                        )
+                        - reference_translation
+                    )
+                    for index, (axis, curve) in enumerate(axes.items()):
+                        retargeted[axis] = _Curve(
+                            times=curve.times.copy(), values=curve.values + offset[index]
+                        )
             else:
                 for axis, curve in axes.items():
                     retargeted[axis] = _Curve(
@@ -1113,8 +1578,17 @@ def _load_clip(
         mesh = mesh_donor.mesh
         bone_names = list(mesh_donor.bone_names)
         inverse_bind = list(mesh_donor.inverse_bind)
+        source_channels = channels
         channels = _retarget_channels(
-            source_models, channels, mesh_donor.models, start_tick
+            source_models, source_channels, mesh_donor.models, start_tick
+        )
+        _lock_feet(
+            source_models,
+            source_channels,
+            mesh_donor,
+            channels,
+            start_tick,
+            _leg_length_ratio(source_models, mesh_donor.models),
         )
         models = mesh_donor.models
     else:

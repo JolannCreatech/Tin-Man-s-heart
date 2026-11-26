@@ -101,9 +101,22 @@ Tin Man's Euler channels, removing the source's own `PreRotation`/`PostRotation`
 and applying the donor's. The resulting world-space bone orientations match the
 source, so arms and legs follow the dance even though the Tin Man is bound with
 its arms down and its bones use different local axes. Euler keys are unwrapped
-so linear interpolation always takes the short path. Root translation is offset
-by the difference between the animation's first pose and the Tin Man's rest
-position. Both clips then reuse the Tin Man mesh and bind matrices exactly.
+so linear interpolation always takes the short path. Root translation is scaled
+by the leg-length ratio (the Tin Man's legs are 69 % of the source's) so the
+stride matches the shorter body, and a small rotating correction cancels the
+remaining pelvis-width mismatch. Both clips then reuse the Tin Man mesh and bind
+matrices exactly.
+
+World-orientation copy alone still leaves the feet skating, because the Tin Man
+has shorter legs: the retargeted ankles do not land where the source's do. After
+retargeting, `_lock_feet()` drives each ankle to the source ankle's world
+position scaled by the same ratio, using a two-bone IK solve for thigh and shin
+while preserving the source's foot world orientation. Each foot is anchored to
+the donor's first pose so the loop stays seamless. The Tin Man's boots are much
+deeper than the source's feet, so a swinging boot corner can dip below the
+planted sole; ankle targets are raised to a median-filtered floor curve, which
+keeps the panel's per-frame grounding from bobbing the whole body.
+
 Each frame the active clip computes world-space vertices with NumPy and
 `QPainter` fills the projected polygons with solid black over a light animated
 magenta/cyan/yellow wash. The current pose's lowest point is pinned to the

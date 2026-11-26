@@ -199,11 +199,13 @@ def _bone_direction(
     return direction / np.linalg.norm(direction)
 
 
-def test_retargeted_limbs_follow_the_source_animation() -> None:
-    """The Tin Man's limb directions must match the source dance exactly.
+def test_retargeted_arms_follow_the_source_animation() -> None:
+    """The Tin Man's arms must follow the source dance exactly.
 
-    This catches both a wrong local-axis conversion (arms pointing sideways)
-    and Euler keys that interpolate the long way around.
+    This catches a wrong local-axis conversion (arms pointing sideways) and
+    Euler keys that interpolate the long way around.  The legs are deliberately
+    excluded: :func:`_lock_feet` adjusts them so the feet can reach the scaled
+    source foot positions.
     """
 
     raw = fbx.load_clip(fbx.find_clip_paths()[0])
@@ -213,10 +215,6 @@ def test_retargeted_limbs_follow_the_source_animation() -> None:
         ("mixamorig:LeftArm", "mixamorig:LeftForeArm"),
         ("mixamorig:RightShoulder", "mixamorig:RightArm"),
         ("mixamorig:RightArm", "mixamorig:RightForeArm"),
-        ("mixamorig:LeftUpLeg", "mixamorig:LeftLeg"),
-        ("mixamorig:LeftLeg", "mixamorig:LeftFoot"),
-        ("mixamorig:RightUpLeg", "mixamorig:RightLeg"),
-        ("mixamorig:RightLeg", "mixamorig:RightFoot"),
     )
     for sample in range(33):
         fraction = sample / 32
@@ -231,6 +229,57 @@ def test_retargeted_limbs_follow_the_source_animation() -> None:
                 )
             )
             assert angle < 2.0, f"{parent}->{child} at {fraction:.2f}: {angle:.1f} deg"
+
+
+def _source_clips() -> tuple[fbx.DanceClip, fbx.DanceClip]:
+    snake_path, samba_path = fbx.find_clip_paths()
+    snake = fbx.load_clip(snake_path)
+    # The Samba file carries animation only; use the Mixamo mesh from the
+    # Snake clip as a visual reference for its foot motion.
+    samba = fbx.load_clip(samba_path, mesh_donor=snake)
+    return snake, samba
+
+
+def _toe_positions(
+    clip: fbx.DanceClip, side: str, samples: int = 129
+) -> np.ndarray:
+    name = f"mixamorig:{side}ToeBase"
+    points = np.empty((samples, 3))
+    for index in range(samples):
+        tick = clip.start_tick + clip.duration_ticks * index / (samples - 1)
+        points[index] = fbx._global_matrices(clip, tick)[name][:3, 3]
+    return points
+
+
+def test_retargeted_feet_stay_anchored_to_the_source() -> None:
+    """The Tin Man's feet must not skate while the source foot is planted."""
+
+    sources = _source_clips()
+    for source, retargeted in zip(sources, fbx.load_default_clips()):
+        for side in ("Left", "Right"):
+            source_toe = _toe_positions(source, side)
+            donor_toe = _toe_positions(retargeted, side)
+            source_speed = np.linalg.norm(
+                np.diff(source_toe[:, [0, 2]], axis=0), axis=1
+            )
+            donor_speed = np.linalg.norm(
+                np.diff(donor_toe[:, [0, 2]], axis=0), axis=1
+            )
+            contact = (source_toe[:-1, 1] < 8.0) & (source_speed < 1.0)
+            assert contact.any()
+            assert donor_speed[contact].mean() < 0.5
+            assert donor_speed[contact].max() < 3.0
+
+
+def test_tin_man_stays_near_the_floor() -> None:
+    """Grounding must not add a large vertical bob on top of the dance."""
+
+    for clip in fbx.load_default_clips():
+        floors = []
+        for index in range(129):
+            tick = clip.start_tick + clip.duration_ticks * index / 128
+            floors.append(float(clip.pose(tick)[:, 1].min()))
+        assert max(floors) - min(floors) < 3.0
 
 
 def test_samba_animation_is_retargeted_onto_the_donor_rig() -> None:
