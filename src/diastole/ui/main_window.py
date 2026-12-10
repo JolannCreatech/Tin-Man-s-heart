@@ -32,7 +32,7 @@ from diastole.sensors.base import HeartRateSensor
 from diastole.sensors.simulated import SCENARIOS
 
 from .controller import SessionController
-from .scope import ScopeWidget
+from .dance import DanceWidget
 
 CYAN = "#38E8FF"
 LIME = "#B6FF3C"
@@ -179,13 +179,14 @@ class MainWindow(QMainWindow):
         grid.setRowStretch(0, 3)
         grid.setRowStretch(1, 2)
 
-        # Performance pads on the left, a narrower spectrum in the centre.
+        # Performance pads on the left, the dance silhouette in the centre.
         grid.addWidget(self._build_style_pad(), 0, 0)
-        scope_panel = _panel("SPECTRUM // REAL-TIME AUDIO", CYAN)
+        self.dance = DanceWidget()
+        self.scope = self.dance  # keep the existing snapshot wiring intact
+        scope_panel = _panel("DANCE // LOOPING MOTION", CYAN)
         scope_layout = QVBoxLayout(scope_panel)
         scope_layout.setContentsMargins(6, 6, 6, 4)
         scope_layout.addLayout(self._build_scope_status())
-        self.scope = ScopeWidget()
         scope_layout.addWidget(self.scope, 1)
         grid.addWidget(scope_panel, 0, 1)
         grid.addWidget(self._build_controls(), 0, 2)
@@ -263,8 +264,11 @@ class MainWindow(QMainWindow):
     def _build_scope_status(self) -> QHBoxLayout:
         row = QHBoxLayout()
         row.setSpacing(5)
-        self.viz_label = QLabel("RMS --")
+        self.viz_label = QLabel(f"CLIP // {self.dance.clip_name.upper()}")
         self.viz_label.setStyleSheet(f"color: {MUTED}; font-size: 10px;")
+        self.dance.clipChanged.connect(
+            lambda name: self.viz_label.setText(f"CLIP // {name.upper()}")
+        )
         row.addStretch(1)
         row.addWidget(self.viz_label)
         return row
@@ -668,10 +672,6 @@ class MainWindow(QMainWindow):
     def _on_snapshot(self, snap: dict) -> None:
         latest = snap.get("latest", {}) or {}
         self.scope.push(snap)
-        viz = snap.get("audio_viz", {}) or {}
-        self.viz_label.setText(
-            f"RMS {float(viz.get('rms', 0.0)):.3f}  PEAK {float(viz.get('peak', 0.0)):.3f}"
-        )
 
         self._values["bpm_raw"].setText(f"{latest.get('bpm_raw', 0.0):5.1f}")
         self._values["bpm"].setText(f"{latest.get('bpm', 0.0):5.1f}")

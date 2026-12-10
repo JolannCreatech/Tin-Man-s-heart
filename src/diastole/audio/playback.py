@@ -252,7 +252,7 @@ class AudioPlayer:
                 dtype="float32",
                 blocksize=self.config.block_frames,
                 device=self.config.device,
-                latency="low",
+                latency=self.config.latency,
             )
             self._stream.start()
             return True
