@@ -20,8 +20,10 @@
     - battery life 
     - way to wear it on you
   
-- studies
-  - Music and sport performance
-    - study : [Effects of music in exercise and sport: A meta-analytic review](https://pubmed.ncbi.nlm.nih.gov/31804098/)
-    - increases : physical performance 
-    - reduces 
+## studies
+- Music and sport performance
+  - study : [Effects of music in exercise and sport: A meta-analytic review](https://pubmed.ncbi.nlm.nih.gov/31804098/)
+  - increases : physical performance 
+  - reduces : feeling of effort
+- Heart rate and training optimisation
+  - 
