@@ -65,6 +65,22 @@ TORSO_BOTTOM_WIDTH = 0.348
 TORSO_BOTTOM_DEPTH = 0.252
 TORSO_HEIGHT = TORSO_TOP - TORSO_BOTTOM
 
+# Spine joints shared by the rig and the torso skin weights.  The torso is one
+# continuous shell, but its vertices blend between these bones across a narrow
+# band so the body bends at the waist and chest instead of swinging as one box.
+SPINE_Z = 0.800
+SPINE1_Z = 0.944
+SPINE2_Z = 1.088
+TORSO_BLEND = 0.045
+TORSO_CUTS = (
+    SPINE1_Z - TORSO_BLEND,
+    SPINE1_Z,
+    SPINE1_Z + TORSO_BLEND,
+    SPINE2_Z - TORSO_BLEND,
+    SPINE2_Z,
+    SPINE2_Z + TORSO_BLEND,
+)
+
 # The arms hang in a shallow A-pose: they drift outward from the shoulder
 # socket to the wrist, as in the reference front view.
 SHOULDER_X = 0.245
@@ -330,6 +346,76 @@ def add_tapered_box(
         bevel_segments=bevel_segments,
         smooth_angle=smooth_angle,
     )
+
+
+def _smoothstep(t: float) -> float:
+    t = min(max(t, 0.0), 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _spine_weights(z: float) -> dict[str, float]:
+    """Blend the torso bones by height so the shell bends at the spine joints."""
+
+    lower = _smoothstep((z - (SPINE1_Z - TORSO_BLEND)) / (2.0 * TORSO_BLEND))
+    upper = _smoothstep((z - (SPINE2_Z - TORSO_BLEND)) / (2.0 * TORSO_BLEND))
+    return {
+        "mixamorig:Spine": 1.0 - lower,
+        "mixamorig:Spine1": lower * (1.0 - upper),
+        "mixamorig:Spine2": lower * upper,
+    }
+
+
+def _set_spine_weights(
+    obj: bpy.types.Object, weights: dict[str, float]
+) -> None:
+    """Replace a small rigid part's groups with one uniform spine blend."""
+
+    for group in list(obj.vertex_groups):
+        obj.vertex_groups.remove(group)
+    for bone, weight in weights.items():
+        if weight > 1e-4:
+            group = obj.vertex_groups.new(name=bone)
+            group.add(range(len(obj.data.vertices)), weight, "REPLACE")
+
+
+def _bisect_and_weight(
+    obj: bpy.types.Object, cuts: tuple[float, ...]
+) -> None:
+    """Cut horizontal loops into a finished part and blend its spine weights.
+
+    The torso is one continuous shell.  Horizontal cuts at the spine joints
+    give the shell geometry to bend with, and the vertex weights blend between
+    ``Spine``, ``Spine1`` and ``Spine2`` across a narrow band around each
+    joint.  The result pivots at the waist and chest instead of swinging from
+    the shoulders as a single rigid box.
+    """
+
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    for z in cuts:
+        bmesh.ops.bisect_plane(
+            bm,
+            geom=bm.verts[:] + bm.edges[:] + bm.faces[:],
+            dist=1e-5,
+            plane_co=(0.0, 0.0, z),
+            plane_no=(0.0, 0.0, 1.0),
+            clear_outer=False,
+            clear_inner=False,
+        )
+    bm.to_mesh(obj.data)
+    bm.free()
+    obj.data.update()
+
+    for group in list(obj.vertex_groups):
+        obj.vertex_groups.remove(group)
+    groups = {
+        bone: obj.vertex_groups.new(name=bone)
+        for bone in ("mixamorig:Spine", "mixamorig:Spine1", "mixamorig:Spine2")
+    }
+    for vertex in obj.data.vertices:
+        for bone, weight in _spine_weights(vertex.co.z).items():
+            if weight > 1e-4:
+                groups[bone].add([vertex.index], weight, "REPLACE")
 
 
 def add_sphere(
@@ -771,7 +857,7 @@ def build_character(
         t = (z - TORSO_BOTTOM) / TORSO_HEIGHT
         return TORSO_BOTTOM_WIDTH + (TORSO_WIDTH - TORSO_BOTTOM_WIDTH) * t
 
-    keep(
+    torso = keep(
         add_tapered_box(
             "Torso",
             (TORSO_WIDTH, TORSO_DEPTH),
@@ -784,6 +870,7 @@ def build_character(
             bevel_segments=8,
         )
     )
+    _bisect_and_weight(torso, TORSO_CUTS)
     # Rounded shoulder yoke: the reference torso swells up around the neck
     # instead of ending in a flat top.  The equator matches the torso width so
     # the join hides under the lid's overhang.
@@ -799,7 +886,7 @@ def build_character(
             rings=32,
         )
     )
-    keep(
+    front_seam = keep(
         add_box(
             "TorsoFrontSeam",
             (0.004, 0.004, TORSO_HEIGHT - 0.035),
@@ -810,7 +897,8 @@ def build_character(
             bevel_segments=1,
         )
     )
-    keep(
+    _bisect_and_weight(front_seam, TORSO_CUTS)
+    back_seam = keep(
         add_box(
             "TorsoBackSeam",
             (0.004, 0.004, TORSO_HEIGHT - 0.045),
@@ -821,8 +909,9 @@ def build_character(
             bevel_segments=1,
         )
     )
+    _bisect_and_weight(back_seam, TORSO_CUTS)
     for index, z in enumerate((1.135, 1.030, 0.925, 0.820), start=1):
-        keep(
+        rivet = keep(
             add_sphere(
                 f"TorsoRivet{index}",
                 0.015,
@@ -834,8 +923,9 @@ def build_character(
                 rings=16,
             )
         )
+        _set_spine_weights(rivet, _spine_weights(z))
     for side, sign in (("L", 1.0), ("R", -1.0)):
-        keep(
+        side_rivet = keep(
             add_sphere(
                 f"TorsoSideRivet{side}",
                 0.014,
@@ -851,6 +941,7 @@ def build_character(
                 rings=16,
             )
         )
+        _set_spine_weights(side_rivet, _spine_weights(1.045))
 
     # -- waist / pelvis ----------------------------------------------------
     keep(
@@ -1526,12 +1617,12 @@ def build_rig(coll: bpy.types.Collection) -> bpy.types.Object:
     forward = (0.0, -1.0, 0.0)
     up = (0.0, 0.0, 1.0)
 
-    _add_bone(arm, "mixamorig:Hips", (0, 0, HIP_Z), (0, 0, 0.800), roll_axis=forward)
+    _add_bone(arm, "mixamorig:Hips", (0, 0, HIP_Z), (0, 0, SPINE_Z), roll_axis=forward)
     _add_bone(
         arm,
         "mixamorig:Spine",
-        (0, 0, 0.800),
-        (0, 0, 0.944),
+        (0, 0, SPINE_Z),
+        (0, 0, SPINE1_Z),
         "mixamorig:Hips",
         connect=True,
         roll_axis=forward,
@@ -1539,8 +1630,8 @@ def build_rig(coll: bpy.types.Collection) -> bpy.types.Object:
     _add_bone(
         arm,
         "mixamorig:Spine1",
-        (0, 0, 0.944),
-        (0, 0, 1.088),
+        (0, 0, SPINE1_Z),
+        (0, 0, SPINE2_Z),
         "mixamorig:Spine",
         connect=True,
         roll_axis=forward,
@@ -1548,8 +1639,8 @@ def build_rig(coll: bpy.types.Collection) -> bpy.types.Object:
     _add_bone(
         arm,
         "mixamorig:Spine2",
-        (0, 0, 1.088),
-        (0, 0, 1.232),
+        (0, 0, SPINE2_Z),
+        (0, 0, TORSO_TOP),
         "mixamorig:Spine1",
         connect=True,
         roll_axis=forward,
@@ -1557,7 +1648,7 @@ def build_rig(coll: bpy.types.Collection) -> bpy.types.Object:
     _add_bone(
         arm,
         "mixamorig:Neck",
-        (0, 0, 1.232),
+        (0, 0, TORSO_TOP),
         (0, 0, HEAD_BOTTOM),
         "mixamorig:Spine2",
         connect=True,

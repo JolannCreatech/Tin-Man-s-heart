@@ -181,8 +181,8 @@ def test_tin_man_asset_has_its_expected_rig() -> None:
     donor_path = fbx.find_mesh_donor_path()
     assert donor_path is not None
     tin_man = fbx.load_clip(donor_path)
-    assert len(tin_man.mesh.vertices) == 41_840
-    assert len(tin_man.mesh.polygons) == 40_888
+    assert len(tin_man.mesh.vertices) == 42_152
+    assert len(tin_man.mesh.polygons) == 41_200
     assert len(tin_man.bone_names) == 26
     assert "mixamorig:Hips" in tin_man.bone_names
     assert np.isfinite(tin_man.pose(tin_man.start_tick)).all()
