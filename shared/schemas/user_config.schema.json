@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://diastole.local/schemas/user_config.schema.json",
+  "title": "UserConfig",
+  "description": "Portable user profile and preferences. Never contains secrets.",
+  "type": "object",
+  "required": ["schema_version", "id", "display_name"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "id": {"type": "string", "minLength": 1},
+    "display_name": {"type": "string", "minLength": 1},
+    "units": {"type": "string", "enum": ["metric", "imperial"]},
+    "zone_set_id": {"type": "string"},
+    "preferred_profile_id": {"type": "string"},
+    "devices": {
+      "type": "array",
+      "items": {"type": "string"},
+      "uniqueItems": true
+    },
+    "privacy": {
+      "type": "object",
+      "properties": {
+        "upload_audio": {"type": "boolean"},
+        "share_telemetry": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "ui": {
+      "type": "object",
+      "properties": {
+        "theme": {"type": "string", "enum": ["dark", "light", "system"]},
+        "language": {"type": "string"}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

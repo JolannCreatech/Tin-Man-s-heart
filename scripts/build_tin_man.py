@@ -5,7 +5,8 @@ reference sheet: funnel hat with a ring handle, riveted box torso, ball-jointed
 limbs, articulated-looking hands, and oversized rounded shoes.
 
 It is rigged with Mixamo-style bone names (``mixamorig:*``) so the dance
-pipeline in ``src/diastole/ui/dance_fbx.py`` can use it as a mesh donor.  The
+pipeline in ``desktop/src/diastole_desktop/ui/dance_fbx.py`` can use it as a mesh
+donor.  The
 rest pose is the reference's arms-down stance, not a T-pose.
 
 Run inside Blender (the MCP add-on or ``blender --python``)::

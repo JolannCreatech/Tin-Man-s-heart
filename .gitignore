@@ -11,11 +11,16 @@ htmlcov/
 
 # Generated / local assets
 dist/
+build/
 assets/magenta-rt-v2/resources
 assets/magenta-rt-v2/models
 .cache/
 outputs/
 *.log
+
+# Model weights are always external, even if a future tool writes them elsewhere
+*.mlxfn
+*.safetensors
 
 # OS
 .DS_Store

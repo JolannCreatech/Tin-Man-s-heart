@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://diastole.local/schemas/heart_rate_sample.schema.json",
+  "title": "HeartRateSample",
+  "description": "One heart-rate measurement received from a sensor or relayed by a device.",
+  "type": "object",
+  "required": ["schema_version", "device_id", "timestamp", "bpm", "source"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "device_id": {"type": "string", "minLength": 1},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "monotonic_ms": {"type": "integer", "minimum": 0},
+    "bpm": {"type": "integer", "minimum": 30, "maximum": 220},
+    "rr_intervals_ms": {
+      "type": "array",
+      "items": {"type": "integer", "minimum": 200, "maximum": 3000},
+      "maxItems": 32
+    },
+    "contact": {"type": "boolean"},
+    "source": {
+      "type": "string",
+      "enum": ["simulated", "manual", "garmin-ble", "player-relay"]
+    },
+    "quality": {
+      "type": "string",
+      "enum": ["good", "degraded", "stale", "unknown"],
+      "default": "unknown"
+    }
+  },
+  "additionalProperties": false
+}

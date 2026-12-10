@@ -9,7 +9,7 @@ rm -rf \
   "$REPO_ROOT/build" \
   "$REPO_ROOT/dist/Diastole.app" \
   "$REPO_ROOT/dist/Diastole" \
-  "$REPO_ROOT/dist/music" \
+  "$REPO_ROOT/dist/3D_assets" \
   "$REPO_ROOT/dist/assets" \
   "$REPO_ROOT/dist/.cache" \
   "$REPO_ROOT/dist/outputs"

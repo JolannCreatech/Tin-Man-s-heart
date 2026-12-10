@@ -19,7 +19,10 @@ ENTRYPOINT = ROOT / "packaging" / "entrypoint.py"
 PACKAGES = ("mlx", "magenta_rt", "sounddevice", "soundfile", "mido", "bleak")
 datas: list[tuple[str, str]] = []
 binaries: list[tuple[str, str]] = []
-hiddenimports: list[str] = ["diastole.interface.cli", "diastole.ui"]
+hiddenimports: list[str] = [
+    "diastole_desktop.interface.cli",
+    "diastole_desktop.ui",
+]
 
 
 def keep_model_free(item: tuple[str, str]) -> bool:
@@ -39,7 +42,7 @@ hiddenimports = sorted(set(hiddenimports))
 
 a = Analysis(
     [str(ENTRYPOINT)],
-    pathex=[str(ROOT / "src")],
+    pathex=[str(ROOT / "server" / "src"), str(ROOT / "desktop" / "src")],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,

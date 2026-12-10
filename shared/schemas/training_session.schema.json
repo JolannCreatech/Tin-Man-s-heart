@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://diastole.local/schemas/training_session.schema.json",
+  "title": "TrainingSession",
+  "description": "Index record for one training session and its artifacts.",
+  "type": "object",
+  "required": ["schema_version", "id", "user_id", "started_at", "activity", "summary"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "id": {"type": "string", "minLength": 1},
+    "user_id": {"type": "string", "minLength": 1},
+    "profile_id": {"type": "string"},
+    "device_id": {"type": "string"},
+    "started_at": {"type": "string", "format": "date-time"},
+    "ended_at": {"type": "string", "format": "date-time"},
+    "activity": {"type": "string", "minLength": 1},
+    "source": {"type": "string"},
+    "summary": {
+      "type": "object",
+      "required": ["duration_s", "bpm_min", "bpm_max", "bpm_avg"],
+      "properties": {
+        "duration_s": {"type": "number", "minimum": 0},
+        "bpm_min": {"type": "integer", "minimum": 0},
+        "bpm_max": {"type": "integer", "minimum": 0},
+        "bpm_avg": {"type": "number", "minimum": 0},
+        "zone_seconds": {
+          "type": "object",
+          "additionalProperties": {"type": "number", "minimum": 0}
+        },
+        "tracks_played": {"type": "integer", "minimum": 0},
+        "distance_m": {"type": "number", "minimum": 0},
+        "calories_kcal": {"type": "number", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "path", "sha256"],
+        "properties": {
+          "kind": {"type": "string", "enum": ["audio", "midi", "report", "analysis", "other"]},
+          "path": {"type": "string", "minLength": 1},
+          "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "bytes": {"type": "integer", "minimum": 0}
+        },
+        "additionalProperties": false
+      }
+    },
+    "notes": {"type": "string"}
+  },
+  "additionalProperties": false
+}

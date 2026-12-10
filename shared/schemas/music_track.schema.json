@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://diastole.local/schemas/music_track.schema.json",
+  "title": "MusicTrack",
+  "description": "One playable track in the Diastole library.",
+  "type": "object",
+  "required": ["schema_version", "id", "title", "duration_ms", "format", "sha256", "source"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "id": {"type": "string", "minLength": 1},
+    "title": {"type": "string", "minLength": 1},
+    "artist": {"type": "string"},
+    "album": {"type": "string"},
+    "duration_ms": {"type": "integer", "minimum": 0},
+    "bpm": {"type": "number", "exclusiveMinimum": 0, "maximum": 300},
+    "key": {"type": "string"},
+    "format": {"type": "string", "enum": ["wav", "flac", "mp3", "aac", "ogg"]},
+    "sample_rate": {"type": "integer", "minimum": 8000},
+    "channels": {"type": "integer", "minimum": 1, "maximum": 8},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "bytes": {"type": "integer", "minimum": 0},
+    "source": {"type": "string", "enum": ["generated", "imported", "reference"]},
+    "generated_by": {
+      "type": "object",
+      "properties": {
+        "model": {"type": "string"},
+        "preset_id": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "created_at": {"type": "string", "format": "date-time"}
+  },
+  "additionalProperties": false
+}

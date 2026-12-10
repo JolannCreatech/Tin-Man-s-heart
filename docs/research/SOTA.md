@@ -25,5 +25,6 @@
   - study : [Effects of music in exercise and sport: A meta-analytic review](https://pubmed.ncbi.nlm.nih.gov/31804098/)
   - increases : physical performance 
   - reduces : feeling of effort
-- Heart rate and training optimisation
+
+- Effects of the music tempo during walking exercise on heart rate variation
   - 

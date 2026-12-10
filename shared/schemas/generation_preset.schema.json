@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://diastole.local/schemas/generation_preset.schema.json",
+  "title": "GenerationPreset",
+  "description": "Portable MRT2 generation and mix configuration.",
+  "type": "object",
+  "required": ["schema_version", "id", "name", "model"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "id": {"type": "string", "minLength": 1},
+    "name": {"type": "string", "minLength": 1},
+    "model": {"type": "string", "minLength": 1},
+    "style_text": {"type": "string"},
+    "text_blend": {"type": "number", "minimum": 0, "maximum": 1},
+    "temperature": {"type": "number", "minimum": 0},
+    "top_k": {"type": "integer", "minimum": 1},
+    "cfg": {
+      "type": "object",
+      "properties": {
+        "musiccoca": {"type": "number", "minimum": 0},
+        "notes": {"type": "number", "minimum": 0},
+        "drums": {"type": "number", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "arrangement": {
+      "type": "object",
+      "properties": {
+        "texture": {"type": "string"},
+        "harmonic_mode": {"type": "string"},
+        "percussion": {"type": "boolean"},
+        "half_time": {"type": "boolean"},
+        "loop_bars": {"type": "integer", "minimum": 1}
+      },
+      "additionalProperties": false
+    },
+    "mix": {
+      "type": "object",
+      "properties": {
+        "heartbeat_gain": {"type": "number", "minimum": 0},
+        "accompaniment_gain": {"type": "number", "minimum": 0},
+        "percussion_gain": {"type": "number", "minimum": 0},
+        "mrt2_gain": {"type": "number", "minimum": 0},
+        "master_gain": {"type": "number", "minimum": 0},
+        "ducking": {"type": "number", "minimum": 0, "maximum": 1}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

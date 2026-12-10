@@ -39,8 +39,10 @@ link_companion() {
   ln -s "$src" "$dst"
 }
 
-link_companion music
+# The reference song/MIDI now live under assets/music and are reached through
+# the assets link.  The dance visualizer still reads 3D_assets.
 link_companion assets
+link_companion 3D_assets
 mkdir -p "$DIST/.cache" "$DIST/outputs"
 
 # PyInstaller is resolved only for this build command; the project lockfile and
@@ -54,5 +56,5 @@ uv run --with 'pyinstaller>=6.10' pyinstaller \
 
 echo
 echo "Built: $DIST/Diastole.app"
-echo "Companion resources: $DIST/music and $DIST/assets"
+echo "Companion resources: $DIST/assets and $DIST/3D_assets"
 echo "The MRT2 weights remain in the external Magenta checkout."
